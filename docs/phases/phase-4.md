@@ -102,7 +102,9 @@ Setup:
   (`build/measure-gate3-1.jsonl`, `build/measure-gate3-2.jsonl`; gate re-measurement after the memory fix below).
 - **Screen locked**, so rendering is offscreen and frame times are GPU completion, as in earlier phases.
 - The table uses one run, the second of two; the first gave similar numbers (Replace All peak 72.4 MB, after
-  65.7 MB; minimap +1.7 MB).
+  65.7 MB; minimap +1.7 MB). The jsonl files were then overwritten by two runs on the committed build, which agree:
+  Replace All 65.3/65.5 MB before, 71.8/72.3 MB peak, 65.3/65.5 MB after; minimap +1.8 MB; 1,000-cursor p99
+  3.91/3.11 ms; pathological pattern stopped in 45 ms with a 6.3 ms longest gap.
 - Steps run in this order on the 1 GB log after the regular file measurements: 1,000 cursors, literal count, regex
   count, pathological pattern, a 3 s settle, Replace All and its undo, then the minimap scroll.
 
