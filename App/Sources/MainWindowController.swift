@@ -219,12 +219,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         }
         tabBar.onTearOff = { [weak self] id, p in
             guard let self, let m = self.manager, let (source, tab) = m.locate(tabID: id) else { return }
+            let topLeft = NSPoint(x: p.x - 60, y: p.y + 20)
             // The only tab of a window without a folder: move the window instead of making another one.
             if source.tabs.count == 1, source.folder == nil, let w = source.window {
-                w.setFrameTopLeftPoint(NSPoint(x: p.x - 60, y: p.y + 20))
+                w.setFrameTopLeftPoint(topLeft)
                 return
             }
-            m.moveToNewWindow(tab, topLeft: NSPoint(x: p.x - 60, y: p.y + 20))
+            m.moveToNewWindow(tab, topLeft: topLeft)
         }
         editorView.onStateChange = { [weak self] in self?.editorStateChanged() }
         editorView.onViewportChange = { [weak self] in

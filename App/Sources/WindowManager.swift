@@ -81,9 +81,9 @@ final class WindowManager {
 
     // MARK: Finding open files
 
-    /// The window and tab showing `url`, in any window (resolved paths compared).
-    func locate(_ url: URL) -> (MainWindowController, Tab)? {
-        for wc in controllers { if let i = wc.index(of: url) { return (wc, wc.tabs[i]) } }
+    /// The window and tab index showing `url`, in any window (resolved paths compared).
+    func locate(_ url: URL) -> (MainWindowController, Int)? {
+        for wc in controllers { if let i = wc.index(of: url) { return (wc, i) } }
         return nil
     }
 
@@ -139,7 +139,6 @@ final class WindowManager {
                     continue
                 }
             }
-            target = nil
             guard let w = newWindow() else { continue }
             w.openFolder(f)
             focus(w)
@@ -151,7 +150,7 @@ final class WindowManager {
             wc.open(files)
         } else if files.contains(where: { locate($0) == nil }) {
             newWindow()?.open(files)
-        } else if let (wc, tab) = locate(files[files.count - 1]), let i = wc.tabs.firstIndex(where: { $0 === tab }) {
+        } else if let (wc, i) = locate(files[files.count - 1]) {
             wc.activate(i)
             focus(wc)
         }

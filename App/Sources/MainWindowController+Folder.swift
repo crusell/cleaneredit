@@ -12,13 +12,13 @@ extension MainWindowController {
     func open(_ urls: [URL]) -> MainWindowController {
         guard !urls.isEmpty else { return self }
         var last: Int?
-        var elsewhere: (MainWindowController, Tab)?
+        var elsewhere: (MainWindowController, Int)?
         var insertAt: Int?          // keep the order of `urls`; each new tab goes after the previous one
         for url in urls {
             NSDocumentController.shared.noteNewRecentDocumentURL(url)
             if let i = index(of: url) { last = i; elsewhere = nil; continue }
-            if let (wc, tab) = manager?.locate(url) {
-                elsewhere = (wc, tab)
+            if let found = manager?.locate(url) {
+                elsewhere = found
                 continue
             }
             elsewhere = nil
@@ -26,7 +26,7 @@ extension MainWindowController {
             last = index(of: url)
             insertAt = last.map { $0 + 1 }
         }
-        if let (wc, tab) = elsewhere, let i = wc.tabs.firstIndex(where: { $0 === tab }) {
+        if let (wc, i) = elsewhere {
             if let last, last != activeIndex { activate(last) }
             wc.activate(i)
             manager?.focus(wc)

@@ -104,8 +104,7 @@ final class SessionController {
         var manifest = SessionManifest(generation: gen)
         var writes: [Write] = []
         var newSnapshots: [(tab: String, ref: Tab.SnapshotRef)] = []
-        var needBookmarks: [(index: Int, url: URL)] = []
-        var tabIndex = 0          // across windows: writes and bookmarks address `manifest.tabs` through it
+        var needBookmarks: [(slot: Slot, url: URL)] = []
         var windowRecords: [WindowRecord] = []
         for wc in windows?.controllers ?? [] {
             wc.storeActiveViewState()
@@ -128,8 +127,7 @@ final class SessionController {
             w.activeTab = wc.activeTab.flatMap { a in documentTabs.firstIndex { $0 === a } }
                 ?? (documentTabs.isEmpty ? nil : 0)
             for tab in documentTabs {
-                let i = tabIndex
-                tabIndex += 1
+                let i = Slot(window: windowRecords.count, tab: w.tabs.count)
                 if let r = tab.record {             // restored and not loaded yet: unchanged
                     w.tabs.append(r)
                     continue
@@ -163,13 +161,13 @@ final class SessionController {
                             if let plan = journalPlan(tab, tree, generation: gen) {
                                 ref = Tab.SnapshotRef(name: nil, journal: plan.record, length: tree.byteCount,
                                                       version: doc.buffer.version, capture: gen)
-                                writes.append(Write(index: i, tab: tab.id, tree: tree, journal: plan,
+                                writes.append(Write(slot: i, tab: tab.id, tree: tree, journal: plan,
                                                     fallbackName: SessionStore.snapshotName(tab: tab.id, revision: gen)))
                                 r.journal = plan.record
                             } else {
                                 ref = Tab.SnapshotRef(name: SessionStore.snapshotName(tab: tab.id, revision: gen), journal: nil,
                                                       length: tree.byteCount, version: doc.buffer.version, capture: gen)
-                                writes.append(Write(index: i, tab: tab.id, tree: tree, journal: nil,
+                                writes.append(Write(slot: i, tab: tab.id, tree: tree, journal: nil,
                                                     fallbackName: ref.name!))
                                 r.snapshot = ref.name
                                 r.snapshotLength = ref.length
@@ -195,17 +193,13 @@ final class SessionController {
         let job: @Sendable () -> Bool = { [weak self, manifest, writes, needBookmarks, newSnapshots] in
             let t0 = Perf.now()
             var m = manifest
-            // Flat tab index (as in `manifest.tabs`) to (window, tab).
-            var slots: [(Int, Int)] = []
-            for (w, win) in m.windows.enumerated() { for t in win.tabs.indices { slots.append((w, t)) } }
             var snapshots = newSnapshots
             var made: [(tab: String, path: String, data: Data)] = []
-            for (i, url) in needBookmarks {
+            for (s, url) in needBookmarks {
                 guard let d = try? url.bookmarkData(options: [.withSecurityScope], includingResourceValuesForKeys: nil,
                                                     relativeTo: nil) else { continue }
-                let (w, t) = slots[i]
-                m.windows[w].tabs[t].bookmark = d
-                made.append((m.windows[w].tabs[t].id, url.path, d))
+                m.windows[s.window].tabs[s.tab].bookmark = d
+                made.append((m.windows[s.window].tabs[s.tab].id, url.path, d))
             }
             var ok = true
             var deleted: Set<String> = []
@@ -217,10 +211,10 @@ final class SessionController {
                     } else {
                         // Small tier, or a journal whose files are gone: full text.
                         try store.writeSnapshot(w.tree, name: w.fallbackName)
-                        let (wi, ti) = slots[w.index]
-                        m.windows[wi].tabs[ti].journal = nil
-                        m.windows[wi].tabs[ti].snapshot = w.fallbackName
-                        m.windows[wi].tabs[ti].snapshotLength = w.tree.byteCount
+                        let s = w.slot
+                        m.windows[s.window].tabs[s.tab].journal = nil
+                        m.windows[s.window].tabs[s.tab].snapshot = w.fallbackName
+                        m.windows[s.window].tabs[s.tab].snapshotLength = w.tree.byteCount
                         if let k = snapshots.firstIndex(where: { $0.tab == w.tab }) {
                             let old = snapshots[k].ref
                             snapshots[k].ref = Tab.SnapshotRef(name: w.fallbackName, journal: nil, length: old.length,
@@ -254,9 +248,12 @@ final class SessionController {
         return true
     }
 
+    /// A tab record's place in the manifest: `manifest.windows[window].tabs[tab]`.
+    private struct Slot: Sendable { let window: Int, tab: Int }
+
     /// One buffer to write: a journal (large tier) or, without one or when it cannot be written, full text.
     private struct Write: @unchecked Sendable {
-        let index: Int
+        let slot: Slot
         let tab: String
         let tree: PieceTree
         let journal: JournalPlan?

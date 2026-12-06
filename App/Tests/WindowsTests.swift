@@ -311,8 +311,9 @@ final class WindowsTests: XCTestCase {
         type(w1, "text")
         w2.add(Tab(document: Document(untitled: PieceTree(Array("y".utf8)))), activate: true)
         var committed = false
-        session.onCommit = { _, _, _, _, ok in committed = ok }
         session.flush()                     // written in the background…
+        let gen = session.generation        // (earlier captures may still be committing: wait for this one)
+        session.onCommit = { g, _, _, _, ok in if g == gen { committed = ok } }
         m.move(tab, to: w2)                 // …while the tab changes windows
         XCTAssertTrue(wait { committed })
         XCTAssertNotNil(tab.snapshot)       // the commit found it in its new window
