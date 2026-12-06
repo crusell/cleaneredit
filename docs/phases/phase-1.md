@@ -89,6 +89,15 @@ Notes:
    4 KB segment), two to three per frame. Fix: shape only the visible part of a segment or shrink segments; owned by
    Phase 3/4 with the long-line work.
 
+Gate re-verification (2026-12-06, clean `build/`, same machine, screen locked): `scripts/build.sh` and
+`scripts/test.sh` pass (62 EditorCore tests, 34 app tests); regenerated `Fixtures/encodings/` is byte-identical to
+the previous one and round-trips; save spike passes. `scripts/measure.sh` three runs: 1 GB first paint
+80.7 / 55.0 / 57.9 ms, 500 MB first paint 47.7 / 44.7 / 30.6 ms, line index 314 / 313 / 309 ms, 1 GB keystroke p99
+1.59 / 3.71 / 2.28 ms, 500 MB keystroke p99 9.55 / 8.66 / 9.58 ms (FAIL, as above), scroll CPU p95
+2.27 / 2.34 / 2.34 ms, max 5.3 / 4.2 / 5.2 ms (FAIL, as above), empty window 33.7 / 33.8 / 33.7 MB, 1 GB after scroll
+and typing 61.0 / 61.2 / 60.5 MB, both files 81.1 / 82.0 / 85.6 MB, cold start 161 / 225 / 177 ms (FAIL, as above).
+EditorCore benchmarks unchanged (137 / 251 / 609 ms).
+
 ## Deviations from PLAN
 
 - **One editor view per window, not per tab.** A hidden per-tab `CAMetalLayer` keeps its drawables (about 11 MB each
