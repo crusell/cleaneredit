@@ -146,6 +146,60 @@ def encoding_corpus(out):
     print("done %s (%d files)" % (d, len(samples)))
 
 
+def folder_fixture(root, files, size, tag):
+    """A source-like tree (PLAN 8 Phase 5): `files` indexed files of about `size` bytes in 100-file directories three
+    levels deep, plus what the index must skip: a .git directory, a gitignored build/ directory and *.tmp files,
+    hidden directories, binary extensions. One line in 97 contains "needle". Written once; the marker records the
+    parameters."""
+    marker = os.path.join(root, ".fixture-complete")
+    want = "%s files=%d size=%d\n" % (tag, files, size)
+    if os.path.exists(marker) and open(marker).read() == want:
+        print("ok   %s" % root)
+        return
+    print("gen  %s (%d files)..." % (root, files), flush=True)
+    import shutil
+    shutil.rmtree(root, ignore_errors=True)
+    rnd = random.Random(5)
+    words = ["alpha", "beta", "gamma", "delta", "render", "buffer", "index", "folder", "search", "value", "needle"]
+    lines = []
+    for i in range(4096):
+        w = [rnd.choice(words[:-1]) for _ in range(rnd.randint(3, 10))]
+        if i % 97 == 0:
+            w.insert(rnd.randint(0, len(w)), "needle")
+        lines.append("    let %s = %s(%d) // %s\n" % (w[0], w[1], i, " ".join(w[2:])))
+    text = "".join(lines).encode()
+    exts = ["swift", "md", "txt", "js", "py", "c", "json", "yaml"]
+    per_dir = 100
+    n = 0
+    k = 0
+    while n < files:
+        d = os.path.join(root, "pkg%02d" % (k // 100), "mod%02d" % (k // 10 % 10), "part%d" % (k % 10))
+        os.makedirs(d)
+        for j in range(min(per_dir, files - n)):
+            off = (n * 131) % (len(text) - size - 1) if len(text) > size + 1 else 0
+            body = text[off:off + size] if size < len(text) else (text * (size // len(text) + 1))[:size]
+            with open(os.path.join(d, "file%05d_%s.%s" % (n, words[n % 10], exts[n % len(exts)])), "wb") as f:
+                f.write(body)
+            n += 1
+        k += 1
+    # Skipped by the index.
+    with open(os.path.join(root, ".gitignore"), "w") as f:
+        f.write("build/\n*.tmp\n")
+    for sub, count in [(".git/objects", 500), ("build/out", 2000), (".cache/x", 200)]:
+        os.makedirs(os.path.join(root, sub))
+        for j in range(count):
+            with open(os.path.join(root, sub, "obj%05d.txt" % j), "wb") as f:
+                f.write(b"needle skipped\n")
+    for j in range(300):
+        with open(os.path.join(root, "pkg00", "scratch%03d.tmp" % j), "wb") as f:
+            f.write(b"needle skipped\n")
+        with open(os.path.join(root, "pkg00", "image%03d.png" % j), "wb") as f:
+            f.write(b"\x89PNG\0needle")
+    with open(marker, "w") as f:
+        f.write(want)
+    print("done %s" % root)
+
+
 def main():
     out = sys.argv[1]
     force = "--force" in sys.argv
@@ -164,6 +218,9 @@ def main():
         print("gen  %s (%d MB)..." % (path, size // MB), flush=True)
         fn(path, size)
         print("done %s %d bytes" % (path, os.path.getsize(path)))
+    # Folders (Phase 5): 100k small files for the index budgets; 50k files of ~21 KB (about 1 GB) for find in files.
+    folder_fixture(os.path.join(out, "folder-100k"), 100_000, 200, "v1")
+    folder_fixture(os.path.join(out, "folder-50k-1g"), 50_000, 21_475, "v1")
 
 
 main()

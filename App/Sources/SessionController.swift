@@ -100,8 +100,17 @@ final class SessionController {
         if let wc = window {
             wc.storeActiveViewState()
             manifest.windowFrame = wc.window.map { NSStringFromRect($0.frame) }
-            manifest.activeTab = wc.activeIndex
-            for (i, tab) in wc.tabs.enumerated() {
+            if let f = wc.folder {
+                manifest.folderPath = f.url.path
+                manifest.folderBookmark = f.bookmark
+                manifest.sidebarHidden = !wc.isSidebarVisible
+            }
+            manifest.sidebarWidth = Double(wc.sidebarWidth)
+            // Results tabs are not part of the session; the active index counts document tabs only.
+            let documentTabs = wc.tabs.filter { $0.findResults == nil }
+            manifest.activeTab = wc.activeTab.flatMap { a in documentTabs.firstIndex { $0 === a } }
+                ?? (documentTabs.isEmpty ? nil : 0)
+            for (i, tab) in documentTabs.enumerated() {
                 if let r = tab.record {             // restored and not loaded yet: unchanged
                     manifest.tabs.append(r)
                     continue

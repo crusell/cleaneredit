@@ -99,10 +99,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                                                           queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { _ = self?.session?.flush(wait: true) }
         }
-        guard let m = loaded?.manifest, !m.tabs.isEmpty else { return }
+        guard let m = loaded?.manifest else { return }
+        let folderURL = m.folderBookmark.flatMap(Self.resolveFolder)
+        guard !m.tabs.isEmpty || folderURL != nil else { return }
         guard let wc = ensureWindow(frame: m.windowFrame.map(NSRectFromString)) else { return }
+        if let width = m.sidebarWidth { wc.sidebarWidth = CGFloat(width) }
+        if let (url, bookmark) = folderURL {
+            wc.openFolder(url, bookmark: bookmark)
+            if m.sidebarHidden == true { wc.setSidebarVisible(false) }
+        }
         for r in m.tabs { wc.add(Tab(record: r, store: store), activate: false) }
-        wc.activate(min(max(0, m.activeTab ?? 0), wc.tabs.count - 1))
+        if !wc.tabs.isEmpty { wc.activate(min(max(0, m.activeTab ?? 0), wc.tabs.count - 1)) }
+    }
+
+    /// The folder of a session bookmark, and the bookmark to keep (refreshed if stale). Nil if it is gone.
+    static func resolveFolder(_ data: Data) -> (URL, Data)? {
+        var stale = false
+        guard let url = try? URL(resolvingBookmarkData: data, options: [.withSecurityScope], relativeTo: nil,
+                                 bookmarkDataIsStale: &stale) else { return nil }
+        var isDir: ObjCBool = false
+        let ok = url.startAccessingSecurityScopedResource()
+        defer { if ok { url.stopAccessingSecurityScopedResource() } }
+        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), isDir.boolValue else { return nil }
+        let fresh = stale ? (try? url.bookmarkData(options: [.withSecurityScope], includingResourceValuesForKeys: nil, relativeTo: nil)) : nil
+        return (url, fresh ?? data)
     }
 
     /// Recover… : orphaned snapshots (text a crash left without a manifest entry) open as Untitled tabs.
@@ -170,20 +190,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         return tab
     }
 
-    /// Opens `urls` as tabs. Only the last one is loaded now; the others load when first activated (PLAN 3.10).
+    /// Opens `urls`: folders become the window's folder (the last one wins: one folder per window, PLAN 3.11),
+    /// files open as tabs. Only the last file is loaded now; the others load when first activated (PLAN 3.10).
     func open(_ urls: [URL]) {
-        guard let wc = ensureWindow(), !urls.isEmpty else { return }
-        var last: Int?
-        var insertAt: Int?          // keep the order of `urls`; each new tab goes after the previous one
-        for url in urls {
-            NSDocumentController.shared.noteNewRecentDocumentURL(url)
-            if let i = wc.index(of: url) { last = i; continue }
-            wc.add(Tab(url: url), activate: false, at: insertAt)
-            last = wc.index(of: url)
-            insertAt = last.map { $0 + 1 }
-        }
-        if let last { wc.activate(last) }
+        guard !urls.isEmpty, let wc = ensureWindow() else { return }
+        let folders = urls.filter(\.isDirectory)
+        if let f = folders.last { wc.openFolder(f) }
+        wc.open(urls.filter { u in !folders.contains(u) })
         wc.window?.makeKeyAndOrderFront(nil)
+    }
+
+    @objc func openFolderPanel(_ sender: Any?) {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.prompt = "Open Folder"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        NSDocumentController.shared.noteNewRecentDocumentURL(url)
+        open([url])
     }
 
     /// Opens one file and activates it; nil if it could not be loaded.
@@ -209,7 +234,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     @objc func openDocument(_ sender: Any?) {
         let panel = NSOpenPanel()
         panel.allowsMultipleSelection = true
-        panel.canChooseDirectories = false
+        panel.canChooseDirectories = true
         guard panel.runModal() == .OK else { return }
         open(panel.urls)
     }

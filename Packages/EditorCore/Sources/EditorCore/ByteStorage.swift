@@ -13,6 +13,8 @@ public final class ByteSource: @unchecked Sendable {
     public let path: String?
     /// Map-guard slot of a mapped source (`CMapGuard`), or -1.
     private var guardSlot: Int32 = -1
+    /// False for a borrowed buffer (`init(borrowing:)`), which the caller keeps alive and frees.
+    private var ownsMemory = true
 
     private static let guardInstalled: Bool = ce_mapguard_install() == 0
 
@@ -75,8 +77,18 @@ public final class ByteSource: @unchecked Sendable {
         }
     }
 
+    /// Bytes the caller owns and keeps alive for the source's lifetime (find in files reuses one read buffer per
+    /// worker instead of mapping or allocating per file).
+    init(borrowing bytes: UnsafeRawBufferPointer) {
+        base = bytes.count > 0 ? bytes.baseAddress : nil
+        count = bytes.count
+        isMapped = false
+        path = nil
+        ownsMemory = false
+    }
+
     deinit {
-        guard let base else { return }
+        guard let base, ownsMemory else { return }
         if guardSlot >= 0 { ce_mapguard_remove(guardSlot) }
         if isMapped { munmap(UnsafeMutableRawPointer(mutating: base), count) } else { base.deallocate() }
     }

@@ -140,7 +140,7 @@ public struct LiteralSearch: Sendable {
 
     /// Non-overlapping hits in `[0, len)`: `memchr` for the first byte (vectorized), then `memcmp`. About 10x
     /// faster than macOS `memmem` on a 1 GB log with 1.3M matches (45 vs 565 ms, see docs/phases/phase-3.md).
-    private func forEachMatch(_ p: UnsafeRawPointer, _ len: Int, _ body: (Int) -> Bool) {
+    func forEachMatch(_ p: UnsafeRawPointer, _ len: Int, _ body: (Int) -> Bool) {
         let n = needle.count
         needle.withUnsafeBytes { nd in
             let first = Int32(nd[0])

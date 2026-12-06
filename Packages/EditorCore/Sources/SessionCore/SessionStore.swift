@@ -52,7 +52,8 @@ public struct TabRecord: Codable, Equatable, Sendable {
     }
 }
 
-/// The session manifest (PLAN 5): window frame, tabs in order, active tab.
+/// The session manifest (PLAN 5): window frame, tabs in order, active tab, and the window's folder (PLAN 3.11).
+/// The folder fields are optional, so manifests from before Phase 5 still decode (same schema version).
 public struct SessionManifest: Codable, Equatable, Sendable {
     public static let schemaVersion = 1
 
@@ -61,12 +62,22 @@ public struct SessionManifest: Codable, Equatable, Sendable {
     public var windowFrame: String?
     public var activeTab: Int?
     public var tabs: [TabRecord]
+    /// The open folder: display path and security-scoped bookmark (PLAN 4 File access).
+    public var folderPath: String?
+    public var folderBookmark: Data?
+    public var sidebarWidth: Double?
+    public var sidebarHidden: Bool?
 
-    public init(generation: UInt64 = 0, windowFrame: String? = nil, activeTab: Int? = nil, tabs: [TabRecord] = []) {
+    public init(generation: UInt64 = 0, windowFrame: String? = nil, activeTab: Int? = nil, tabs: [TabRecord] = [],
+                folderPath: String? = nil, folderBookmark: Data? = nil, sidebarWidth: Double? = nil, sidebarHidden: Bool? = nil) {
         self.generation = generation
         self.windowFrame = windowFrame
         self.activeTab = activeTab
         self.tabs = tabs
+        self.folderPath = folderPath
+        self.folderBookmark = folderBookmark
+        self.sidebarWidth = sidebarWidth
+        self.sidebarHidden = sidebarHidden
     }
 
     public var snapshotNames: Set<String> { Set(tabs.compactMap(\.snapshot)) }

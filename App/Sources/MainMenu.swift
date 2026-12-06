@@ -33,10 +33,16 @@ enum MainMenu {
         newTab.isHidden = true                  // Cmd-T works, one visible item
         newTab.allowsKeyEquivalentWhenHidden = true
         file.addItem(withTitle: "Open…", action: #selector(AppDelegate.openDocument(_:)), keyEquivalent: "o").target = target
+        file.addItem(withTitle: "Open Folder…", action: #selector(AppDelegate.openFolderPanel(_:)), keyEquivalent: "O").target = target
         // AppKit fills the menu that contains clearRecentDocuments: with the recent documents.
         let recent = NSMenu(title: "Open Recent")
         recent.addItem(withTitle: "Clear Menu", action: #selector(NSDocumentController.clearRecentDocuments(_:)), keyEquivalent: "")
         file.addItem(withTitle: "Open Recent", action: nil, keyEquivalent: "").submenu = recent
+        file.addItem(.separator())
+        file.addItem(withTitle: "New File in Folder…", action: #selector(MainWindowController.newFileInFolder(_:)),
+                     keyEquivalent: "n").keyEquivalentModifierMask = [.command, .option]
+        file.addItem(withTitle: "Reveal in Finder", action: #selector(MainWindowController.revealInFinder(_:)), keyEquivalent: "")
+        file.addItem(withTitle: "Close Folder", action: #selector(MainWindowController.closeFolder(_:)), keyEquivalent: "")
         file.addItem(.separator())
         file.addItem(withTitle: "Close Tab", action: #selector(MainWindowController.closeTab(_:)), keyEquivalent: "w")
         let closeWindow = file.addItem(withTitle: "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "W")
@@ -73,6 +79,8 @@ enum MainMenu {
         find.addItem(withTitle: "Replace", action: #selector(MainWindowController.replace(_:)), keyEquivalent: "")
         find.addItem(withTitle: "Replace All", action: #selector(MainWindowController.replaceAll(_:)), keyEquivalent: "")
         find.addItem(withTitle: "Select All Matches", action: #selector(MainWindowController.selectAllMatches(_:)), keyEquivalent: "")
+        find.addItem(.separator())
+        find.addItem(withTitle: "Find in Files…", action: #selector(MainWindowController.showFindInFiles(_:)), keyEquivalent: "F")
         edit.addItem(withTitle: "Find", action: nil, keyEquivalent: "").submenu = find
         add(edit, title: "Edit", to: main)
 
@@ -92,11 +100,14 @@ enum MainMenu {
         add(selection, title: "Selection", to: main)
 
         let view = NSMenu(title: "View")
+        view.addItem(withTitle: "Show Sidebar", action: #selector(MainWindowController.toggleSidebar(_:)),
+                     keyEquivalent: "s").keyEquivalentModifierMask = [.command, .control]
         view.addItem(withTitle: "Show Minimap", action: #selector(MainWindowController.toggleMinimap(_:)), keyEquivalent: "")
         add(view, title: "View", to: main)
 
         let go = NSMenu(title: "Go")
         go.addItem(withTitle: "Command Palette…", action: #selector(MainWindowController.showCommandPalette(_:)), keyEquivalent: "P")
+        go.addItem(withTitle: "Go to File…", action: #selector(MainWindowController.goToFile(_:)), keyEquivalent: "p")
         go.addItem(withTitle: "Go to Line…", action: #selector(MainWindowController.goToLine(_:)), keyEquivalent: "l")
         add(go, title: "Go", to: main)
 

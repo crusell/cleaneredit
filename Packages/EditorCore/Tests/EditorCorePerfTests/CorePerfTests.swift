@@ -158,3 +158,52 @@ final class CorePerfTests: XCTestCase {
         }
     }
 }
+
+/// Folder benchmarks (PLAN 7 folder budgets) over the generated fixtures (scripts/gen-fixtures.sh); skipped when
+/// they are missing. The app-level numbers (sandboxed, tree shown, footprint) come from `scripts/measure-folder.sh`.
+final class FolderPerfTests: XCTestCase {
+    static var fixtures: String {
+        URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../../../Fixtures").standardized.path
+    }
+
+    override func setUpWithError() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["EDITORCORE_PERF"] == "1", "set EDITORCORE_PERF=1")
+        try XCTSkipUnless(FileManager.default.fileExists(atPath: Self.fixtures + "/folder-100k/.fixture-complete"), "no folder fixture")
+    }
+
+    func testIndex100k() {
+        let index = FolderIndex(scanner: FolderScanner(root: Self.fixtures + "/folder-100k"))
+        measure(metrics: [XCTClockMetric()]) { index.build() }
+        XCTAssertEqual(index.snapshot.count, 100_002)              // + .gitignore, .fixture-complete
+        print("folder-100k index: \(index.snapshot.count) paths, \(index.snapshot.memoryBytes / 1024) KB")
+    }
+
+    func testQuickOpenRank100k() {
+        let index = FolderIndex(scanner: FolderScanner(root: Self.fixtures + "/folder-100k"))
+        index.build()
+        let list = index.snapshot
+        var hits: [FuzzyPath.Hit] = []
+        measure(metrics: [XCTClockMetric()]) {
+            for q in ["f", "file", "p3m4", "file09999render.swift", "zzzz"] { hits = FuzzyPath.search(q, in: list) }
+        }
+        XCTAssertTrue(hits.isEmpty)
+    }
+
+    func testFindInFiles1GB() throws {
+        try XCTSkipUnless(FileManager.default.fileExists(atPath: Self.fixtures + "/folder-50k-1g/.fixture-complete"), "no 1 GB folder")
+        let root = Self.fixtures + "/folder-50k-1g"
+        let index = FolderIndex(scanner: FolderScanner(root: root))
+        index.build()
+        let list = index.snapshot
+        let search = try XCTUnwrap(try TextSearch("needle"))
+        measure(metrics: [XCTClockMetric()]) {
+            let exp = expectation(description: "find")
+            Task {
+                let s = try! await FindInFiles.run(search, root: root, files: list) { _ in }
+                print("find in files: \(s.filesSearched) files, \(s.matches) matches, limit \(s.limitReached)")
+                exp.fulfill()
+            }
+            wait(for: [exp], timeout: 60)
+        }
+    }
+}

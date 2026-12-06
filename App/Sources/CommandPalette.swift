@@ -1,15 +1,21 @@
 import AppKit
 import EditorCore
+import Synchronization
 
 /// Command palette (PLAN 3.10): a field over a list. Plain text fuzzy-filters the menu commands and open tabs,
 /// `:123` (or `:123:4`) goes to a line, `#` lists Markdown headings. Commands come from the main menu, so the
 /// table is the menu itself and stays in step with it.
+///
+/// Quick-open (PLAN 3.11) is the same palette in files mode (⌘P): plain text matches the open tabs and the files
+/// of the window's folder (ranked off the main thread over the folder index); `>` switches to commands.
 @MainActor
 final class CommandPalette: NSView, NSTextFieldDelegate, NSTableViewDataSource, NSTableViewDelegate {
     struct Item {
         enum Action {
             case menu(NSMenuItem)
             case tab(Int)
+            /// A file of the folder, relative path.
+            case file(String)
             case line(Int, column: Int?)
             case offset(Int)
             case none
@@ -31,6 +37,19 @@ final class CommandPalette: NSView, NSTextFieldDelegate, NSTableViewDataSource, 
     private(set) var items: [Item] = []
     weak var controller: MainWindowController?
     private var headings: [MarkdownHeading]?
+
+    enum Mode { case commands, files }
+    private(set) var mode: Mode = .commands
+    /// Ranked file items of the last finished folder search, and the query they are for.
+    private var fileResults: (query: String, items: [Item])?
+    /// The folder index changed since `fileResults` was ranked (it still shows until the new ranking).
+    private var fileResultsStale = false
+    private var fileSearch: Task<Void, Never>?
+    private var fileGeneration = 0
+    /// Folders up to this many files are ranked on the main thread (no flicker); larger ones in the background.
+    static let syncFileLimit = 5000
+    /// Tests: called when a background file ranking has been applied.
+    var onFilesRanked: (() -> Void)?
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -80,7 +99,11 @@ final class CommandPalette: NSView, NSTextFieldDelegate, NSTableViewDataSource, 
         table.tableColumns.first?.width = scroll.contentSize.width
     }
 
-    func open(with text: String) {
+    func open(with text: String, mode: Mode = .commands) {
+        self.mode = mode
+        fileResults = nil
+        fileResultsStale = false
+        field.placeholderString = mode == .files ? "File, :line, #heading or >command" : "Command, tab, :line or #heading"
         headings = nil
         field.stringValue = text
         update()
@@ -96,8 +119,10 @@ final class CommandPalette: NSView, NSTextFieldDelegate, NSTableViewDataSource, 
             items = [lineItem(String(q.dropFirst()))]
         } else if q.hasPrefix("#") {
             items = headingItems(String(q.dropFirst()))
+        } else if mode == .files && !q.hasPrefix(">") {
+            items = fileItems(q)
         } else {
-            items = commandItems(q)
+            items = commandItems(mode == .files ? String(q.dropFirst()) : q)
         }
         table.reloadData()
         if !items.isEmpty { table.selectRowIndexes([0], byExtendingSelection: false) }
@@ -129,6 +154,85 @@ final class CommandPalette: NSView, NSTextFieldDelegate, NSTableViewDataSource, 
             Item(title: String(repeating: "  ", count: h.level - 1) + h.title, detail: "H\(h.level)", matched: r.positions,
                  action: .offset(h.offset))
         }
+    }
+
+    private func tabItems(_ q: String) -> [Item] {
+        guard let controller else { return [] }
+        let tabs = controller.tabs.enumerated().filter { $0.element.findResults == nil }
+        return FuzzyMatch.rank(q, Array(tabs), key: { $0.element.title }).map { t, r in
+            Item(title: t.element.title, detail: "open · " + (t.element.url?.deletingLastPathComponent().path ?? ""),
+                 matched: r.positions, action: .tab(t.offset))
+        }
+    }
+
+    /// Open tabs first, then the folder's files (ranked by `FuzzyPath`).
+    private func fileItems(_ q: String) -> [Item] {
+        let tabs = tabItems(q)
+        guard let folder = controller?.folder else {
+            return tabs.isEmpty ? [Item(title: "No matching tab (open a folder to search files)", detail: "", matched: [], action: .none)] : tabs
+        }
+        let openPaths = Set(controller?.tabs.compactMap { $0.url.flatMap(folder.relativePath) } ?? [])
+        let list = folder.index.snapshot
+        if list.count <= Self.syncFileLimit {
+            return tabs + Self.rankFiles(q, list, excluding: openPaths).map(\.item)
+        }
+        if let r = fileResults, r.query == q, !fileResultsStale { return tabs + r.items }
+        fileSearch?.cancel()
+        fileGeneration += 1
+        let gen = fileGeneration
+        let worker = Task.detached(priority: .userInitiated) {
+            // FuzzyPath polls `isCancelled` on its worker threads, where `Task.isCancelled` is always false.
+            let flag = CancelFlag()
+            return await withTaskCancellationHandler {
+                Self.rankFiles(q, list, excluding: openPaths, isCancelled: { flag.value.load(ordering: .relaxed) })
+            } onCancel: { flag.value.store(true, ordering: .relaxed) }
+        }
+        fileSearch = Task { [weak self] in
+            let found = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
+            guard let self, !Task.isCancelled, self.fileGeneration == gen else { return }
+            self.fileResults = (q, found.map(\.item))
+            self.fileResultsStale = false
+            if self.field.stringValue == q { self.update() }
+            self.onFilesRanked?()
+        }
+        // Meanwhile: the tabs, and the previous ranking (it narrows as you type).
+        return tabs + (fileResults?.items ?? [])
+    }
+
+    /// The folder index changed: rank the files again.
+    func indexChanged() {
+        fileResultsStale = true
+        update()
+    }
+
+    final class CancelFlag: Sendable {
+        let value = Atomic<Bool>(false)
+    }
+
+    struct FileHit: Sendable {
+        let name: String
+        let dir: String
+        let matched: [Int]
+        let path: String
+        @MainActor var item: Item { Item(title: name, detail: dir, matched: matched, action: .file(path)) }
+    }
+
+    /// The 50 best files for `q`, skipping `open` ones (listed as tabs). Bold positions are those in the name.
+    nonisolated static func rankFiles(_ q: String, _ list: PathList, excluding open: Set<String>,
+                                      isCancelled: () -> Bool = { false }) -> [FileHit] {
+        var out: [FileHit] = []
+        for hit in FuzzyPath.search(q, in: list, limit: 50 + open.count, isCancelled: isCancelled) {
+            let bytes = list.bytes(hit.index)
+            let ns = list.nameStart(hit.index)
+            let rel = String(decoding: bytes, as: UTF8.self)
+            if open.contains(rel) { continue }
+            let inName = hit.positions.filter { $0 >= ns }.map { $0 - ns }
+            out.append(FileHit(name: String(decoding: bytes[ns...], as: UTF8.self),
+                               dir: ns > 0 ? String(decoding: bytes[..<(ns - 1)], as: UTF8.self) : "",
+                               matched: scalarOffsets(inName, in: bytes[ns...]), path: rel))
+            if out.count == 50 { break }
+        }
+        return out
     }
 
     private func commandItems(_ q: String) -> [Item] {
