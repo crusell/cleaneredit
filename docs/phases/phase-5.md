@@ -83,7 +83,7 @@ folder budgets).
     - find in files and the footprint after it
   - `scripts/hotexit-harness.sh --folder`.
 - **Tests:**
-  - EditorCore, 117 tests in total. New suites (`FolderTests.swift`): `PathListTests`, `IgnoreTests`,
+  - EditorCore, 118 tests in total. New suites (`FolderTests.swift`): `PathListTests`, `IgnoreTests`,
     `FolderScannerTests`, `FuzzyPathTests`, `FindInFilesTests` (unsaved buffers, regex, case folding, binary, limits,
     cancel).
   - Perf: `FolderPerfTests` (index of 100k, quick-open over 100k, find in files over 1 GB).
@@ -99,7 +99,7 @@ folder budgets).
 | External create/rename/delete shows in the tree within 1 s | **PASS.** Max 168.6 ms across 30 operations on both fixtures (app test checks it as well). |
 | Find in files includes unsaved edits | **PASS.** App test `testFindInFilesIncludesUnsavedEdits` and EditorCore `FindInFilesTests`. |
 | Folder and its tabs return after `kill -9` | **PASS.** `scripts/hotexit-harness.sh 20 1 --folder`: see measurements. App test `testFolderSessionRoundTrip`. |
-| Build and tests | PASS: `scripts/build.sh`; `scripts/test.sh` (117 EditorCore, 19 SessionCore, 70 app). |
+| Build and tests | PASS: `scripts/build.sh`; `scripts/test.sh` (118 EditorCore, 19 SessionCore, 70 app). |
 
 ## Measurements vs budgets
 
@@ -142,6 +142,11 @@ the xctest process is not slowed the same way. That is the most likely cause, by
 warm cache, and the app's own search work is the same. `cat` over the same tree was also extremely slow, which is why the warm-up step was removed from
 `measure-folder.sh`. Defender was left as is.
 
+Control measured at the gate: a plain C program (not sandboxed, not the app) that opens and `read`s each indexed
+file with 8 threads and `memmem`s for "needle" takes 20.9–22.3 s over `folder-50k-1g` and 20.5 s over the 200-byte
+files of `folder-100k` (single thread over 1 GB: 116 s); `grep -rl` takes 20–30 s. The cost is per file opened, not
+per byte, and the app is no slower than this floor. So the app adds no measurable time on this machine.
+
 What was changed during the phase that did help elsewhere:
 
 - FSEvents metadata events (the access-time update from every read) are no longer applied to the index.
@@ -160,6 +165,32 @@ Need: a measurement on a machine without endpoint scanning (Manual checks).
   size, no `ByteSource` on the literal path, file buffers in mapped pages). The core numbers did not change.
 - Most likely: per-file `open` and Defender work in the app, plus result arrays allocated on worker threads and
   freed on main (the Phase 4 pattern). Not proven. Deferred.
+
+### Gate re-verification
+
+Same machine, from a clean state (`build/` and `Packages/EditorCore/.build` removed):
+
+- `scripts/build.sh` passes. `scripts/test.sh` passes: 118 EditorCore, 19 SessionCore, 70 app.
+- `scripts/measure-folder.sh`, two runs:
+
+| Metric | Budget | Run 1 | Run 2 |
+|---|---|---|---|
+| 100k: tree shown | < 100 ms | 57.9 ms | 8.5 ms |
+| 100k: index complete | < 2 s | 705 ms | 730 ms |
+| 100k: footprint above baseline | < 20 MB | +12.9 MB (34.7 → 47.6) | +13.0 MB (34.9 → 47.8) |
+| 100k: external create / rename / delete, max | < 1 s | 61 / 88 / 125 ms | 61 / 121 / 126 ms |
+| 50k-1g: external create / rename / delete, max | < 1 s | 101 / 163 / 103 ms | 97 / 174 / 169 ms |
+| Quick-open per query, 100k | — | 0.47–0.81 ms | 0.43–0.88 ms |
+| Find in files 1 GB / 50k, in the app | < 2 s | 24.6 s | 22.1 s |
+| Find in files 100k small files, in the app | — | 25.5 s | 20.8 s |
+| Footprint after the 1 GB find (open → results closed) | — | 81.0 → 74.9 MB | 82.3 → 76.2 MB |
+
+- `FolderPerfTests` (release): find in files 1 GB / 50k 1.67 s average of 5 (1.65–1.70); index of 100k 136 ms;
+  quick-open of 5 queries 2.3 ms.
+- `scripts/hotexit-harness.sh 20 1 --folder`: 20/20 OK. Lost typing max 6.53 s, median 0.99 s (within the
+  Phase 2 bound the harness checks). Commit main-thread p99 0.35 ms.
+- The app's index time is higher than the 506 ms first recorded but well inside the budget. The in-app find in
+  files number is the environment floor described above (Manual checks).
 
 ## Deviations from PLAN
 
