@@ -286,7 +286,7 @@ final class EditorView: NSView {
                     let px = Float(left + seg.x) * s + g.x * s
                     let ix = px.rounded(.down)
                     let phase = UInt8(min(GlyphAtlas.phases - 1, Int((px - ix) * Float(GlyphAtlas.phases))))
-                    let e = atlas.entry(.init(font: g.font, glyph: g.glyph, phase: phase), font: fonts[Int(g.font)],
+                    let e = atlas.entry(.init(font: g.font, glyph: g.glyph, phase: phase, scale: s), font: fonts[Int(g.font)],
                                         isColorFont: colorFonts[Int(g.font)], scale: sc)
                     if e.isEmpty { continue }
                     quads.append(Quad(rect: SIMD4(ix + e.left, baseline - e.top, e.width, e.height), uv: e.uv,
@@ -491,6 +491,13 @@ final class EditorView: NSView {
             scroll(by: CGSize(width: 0, height: bounds.height * 0.9)); needsDisplay = true
         default: break
         }
+    }
+
+    /// After an edit before the anchor (for example typing at the end of the line just above the view) the anchor
+    /// can sit inside a line or past the end; move it back to the start of its line.
+    func resnapAnchor() {
+        let a = min(anchor, tree.byteCount)
+        anchor = tree.lineStart(containing: a) ?? a
     }
 
     /// Scrolls so the caret is visible.

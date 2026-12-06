@@ -11,6 +11,8 @@ final class GlyphAtlas {
         let font: UInt16
         let glyph: CGGlyph
         let phase: UInt8
+        /// Backing scale the glyph is rasterized for (windows on different displays share the atlas).
+        let scale: Float
     }
 
     struct Entry {
@@ -30,7 +32,8 @@ final class GlyphAtlas {
     static let phases = 4
 
     let device: MTLDevice
-    let gray: MTLTexture
+    /// Replaced (not overwritten) when the atlas is cleared, so frames still in flight keep sampling the old one.
+    private(set) var gray: MTLTexture
     private(set) var color: MTLTexture?
     private(set) var generation = 0
     private var entries: [Key: Entry] = [:]
@@ -54,6 +57,7 @@ final class GlyphAtlas {
         entries.removeAll(keepingCapacity: false)
         grayPacker = ShelfPacker(width: Self.grayDimension, height: Self.grayDimension)
         colorPacker = ShelfPacker(width: Self.colorDimension, height: Self.colorDimension)
+        gray = Self.makeTexture(device, .r8Unorm, Self.grayDimension)!
         color = nil
         generation += 1
     }
@@ -84,7 +88,14 @@ final class GlyphAtlas {
         var slot = isColor ? colorPacker.pack(w, h) : grayPacker.pack(w, h)
         if slot == nil {
             // Full: start over. Glyphs already placed in this frame become stale, which the generation signals.
-            if isColor { colorPacker = ShelfPacker(width: dim, height: dim) } else { grayPacker = ShelfPacker(width: dim, height: dim) }
+            // Fresh textures: frames still in flight sample the old ones (`color` is re-created below).
+            if isColor {
+                colorPacker = ShelfPacker(width: dim, height: dim)
+                color = nil
+            } else {
+                grayPacker = ShelfPacker(width: dim, height: dim)
+                gray = Self.makeTexture(device, .r8Unorm, dim)!
+            }
             entries = entries.filter { $0.value.isColor != isColor }
             generation += 1
             slot = isColor ? colorPacker.pack(w, h) : grayPacker.pack(w, h)

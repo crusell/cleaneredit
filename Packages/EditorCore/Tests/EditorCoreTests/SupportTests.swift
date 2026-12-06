@@ -78,6 +78,13 @@ func writeFile(_ path: String, _ bytes: [UInt8]) {
         #expect(try subject.withUnsafeBytes { try re.countMatches(in: $0) } == 2)
     }
 
+    @Test func countAfterEmptyMatchFindsNonEmptyMatchAtSamePosition() throws {
+        let re = try PCRE2Regex("x*|b")
+        // Empty at 0, "b" at 0..<1, empty at 1 (pcre2demo semantics); multi-byte "é" is stepped over whole.
+        #expect(try Array("b".utf8).withUnsafeBytes { try re.countMatches(in: $0) } == 3)
+        #expect(try Array("é".utf8).withUnsafeBytes { try re.countMatches(in: $0) } == 2)
+    }
+
     @Test func invalidUTF8SubjectDoesNotFail() throws {
         let re = try PCRE2Regex("b+")
         let subject: [UInt8] = [0x61, 0xFF, 0x62, 0x62, 0xC3]

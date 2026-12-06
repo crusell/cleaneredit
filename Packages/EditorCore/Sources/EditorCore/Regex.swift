@@ -61,10 +61,11 @@ public final class PCRE2Regex: @unchecked Sendable {
         return try match(subject, from: start, md)
     }
 
-    private func match(_ subject: UnsafeRawBufferPointer, from start: Int, _ md: OpaquePointer?) throws(Error) -> Range<Int>? {
+    private func match(_ subject: UnsafeRawBufferPointer, from start: Int, options: UInt32 = 0,
+                       _ md: OpaquePointer?) throws(Error) -> Range<Int>? {
         let base = subject.baseAddress?.assumingMemoryBound(to: UInt8.self) ?? UnsafePointer(bitPattern: 1)!
         // pcre2_match uses the JIT code automatically when it exists.
-        let rc = pcre2_match_8(code, base, subject.count, start, 0, md, matchContext)
+        let rc = pcre2_match_8(code, base, subject.count, start, options, md, matchContext)
         if rc == PCRE2_ERROR_NOMATCH { return nil }
         if rc == PCRE2_ERROR_MATCHLIMIT || rc == PCRE2_ERROR_DEPTHLIMIT || rc == PCRE2_ERROR_JIT_STACKLIMIT
             || rc == PCRE2_ERROR_HEAPLIMIT { throw .tooExpensive }
@@ -79,9 +80,22 @@ public final class PCRE2Regex: @unchecked Sendable {
         defer { pcre2_match_data_free_8(md) }
         var n = 0
         var pos = 0
-        while pos <= subject.count, let r = try match(subject, from: pos, md) {
-            n += 1
-            pos = r.isEmpty ? r.upperBound + 1 : r.upperBound
+        var afterEmpty = false
+        while pos <= subject.count {
+            // After an empty match, first look for a non-empty match at the same position (as pcre2demo does).
+            let options = afterEmpty ? UInt32(PCRE2_NOTEMPTY_ATSTART) | PCRE2_ANCHORED : 0
+            if let r = try match(subject, from: pos, options: options, md) {
+                n += 1
+                pos = r.upperBound
+                afterEmpty = r.isEmpty
+            } else if afterEmpty {
+                // Step over a whole character: JIT matching would report empty matches inside one.
+                pos += 1
+                while pos < subject.count, UTF8Util.isContinuation(subject[pos]) { pos += 1 }
+                afterEmpty = false
+            } else {
+                break
+            }
         }
         return n
     }

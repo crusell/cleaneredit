@@ -63,6 +63,17 @@ final class EditorViewTests: XCTestCase {
         XCTAssertEqual(v.anchor, v.tree.lineStart(999))
     }
 
+    func testTypingJustAboveTheViewKeepsAnchorAtLineStart() throws {
+        let lines = (0..<200).map { "line \($0)" }.joined(separator: "\n")
+        let v = try makeView(lines)
+        v.scroll(by: CGSize(width: 0, height: v.style.rowHeight * 10))
+        let top = v.anchor
+        v.buffer.setCaret(top - 1)                   // end of line 9, just above the view
+        v.insertText("x", replacementRange: NSRange(location: NSNotFound, length: 0))
+        XCTAssertEqual(v.anchor, v.tree.lineStart(9))
+        XCTAssertEqual(v.rows.first?.lineStart, v.tree.lineStart(9))
+    }
+
     func testTypingThroughTextInputClient() throws {
         let v = try makeView("ac")
         v.buffer.setCaret(1)
@@ -151,7 +162,7 @@ final class RenderingTests: XCTestCase {
         XCTAssertEqual(line.glyphs.count, 3)
         var kinds: [Bool] = []
         for g in line.glyphs {
-            let e = r.atlas.entry(.init(font: g.font, glyph: g.glyph, phase: 0), font: shaper.fonts[Int(g.font)],
+            let e = r.atlas.entry(.init(font: g.font, glyph: g.glyph, phase: 0, scale: 2), font: shaper.fonts[Int(g.font)],
                                   isColorFont: shaper.fontIsColor[Int(g.font)], scale: 2)
             kinds.append(e.isColor)
             if g.glyph == line.glyphs[1].glyph { XCTAssertTrue(e.isEmpty) }   // space

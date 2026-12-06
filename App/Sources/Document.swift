@@ -27,20 +27,29 @@ final class Document {
     init(url: URL) throws {
         self.url = url
         let start = Perf.now()
-        let path = url.path
+        // Resolved so a symlink's size is its target's and the clone is of the target, not of the link.
+        let path = url.resolvingSymlinksInPath().path
         let size = (try FileManager.default.attributesOfItem(atPath: path)[.size] as? NSNumber)?.intValue ?? 0
         var mapPath = path
+        var clone: String?
         if size >= ByteSource.smallFileLimit, let dir = Document.buffersDirectory() {
             let dst = dir.appendingPathComponent(UUID().uuidString + ".orig").path
             do {
                 try FileClone.clone(path, to: dst)
                 mapPath = dst
-                clonePath = dst
+                clone = dst
             } catch {
                 Perf.log.info("clone failed (\(error.code)), mapping original")
             }
         }
-        let source = try ByteSource(path: mapPath)
+        clonePath = clone
+        let source: ByteSource
+        do {
+            source = try ByteSource(path: mapPath)
+        } catch {
+            if let clone { try? FileManager.default.removeItem(atPath: clone) }
+            throw error
+        }
         if source.isMapped {
             buffer = EditBuffer(tree: PieceTree(original: source))
             startLineIndex(source)

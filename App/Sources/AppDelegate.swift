@@ -11,6 +11,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillFinishLaunching(_ notification: Notification) {
         NSApp.mainMenu = MainMenu.build(target: self)
+        // Before files arrive, or it would delete the clones of files opened at launch.
+        Document.cleanUpBuffers()
         // Created before files arrive: `application(_:open:)` runs before didFinishLaunching.
         switch LaunchMode.current {
         case .bench: bench = Bench(app: self)
@@ -20,7 +22,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        Document.cleanUpBuffers()
         watchMemoryPressure()
         switch LaunchMode.current {
         case .bench: bench?.start()

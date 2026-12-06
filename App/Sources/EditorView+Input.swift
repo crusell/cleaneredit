@@ -59,6 +59,7 @@ extension EditorView: @MainActor NSTextInputClient {
 
     func textChanged() {
         goalX = nil
+        resnapAnchor()
         revealCaret()
         startCaretBlink()
         NSAccessibility.post(element: self, notification: .valueChanged)
@@ -197,11 +198,17 @@ extension EditorView: @MainActor NSTextInputClient {
         let x = goalX ?? docXOfCaret(lineStart: start, offset: head)
         var target: Int?
         for _ in 0..<abs(lines) {
+            // A line bound unknown before the line index is ready leaves the caret where it is.
             if lines > 0 {
-                guard let next = lineBounds(start).next else { target = tree.byteCount; break }
+                guard let next = lineBounds(start).next else {
+                    if tree.nextNewline(from: start) == .unknown { return }
+                    target = tree.byteCount
+                    break
+                }
                 start = next
             } else {
-                guard start > 0, let prev = tree.lineStart(containing: start - 1) else { target = 0; break }
+                guard start > 0 else { target = 0; break }
+                guard let prev = tree.lineStart(containing: start - 1) else { return }
                 start = prev
             }
         }

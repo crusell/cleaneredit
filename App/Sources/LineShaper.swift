@@ -89,9 +89,13 @@ final class LineShaper {
     private var cache: [[UInt8]: ShapedLine] = [:]
     private var cachedBytes = 0
     private var clock = 0
-    private(set) var fonts: [CTFont] = []
-    private(set) var fontIsColor: [Bool] = []
-    private var fontIndex: [String: UInt16] = [:]
+    // Shared by all shapers: glyph font indices key the shared glyph atlas, so an index must mean the same
+    // font in every view.
+    private static var sharedFonts: [CTFont] = []
+    private static var sharedFontIsColor: [Bool] = []
+    private static var fontIndex: [String: UInt16] = [:]
+    var fonts: [CTFont] { Self.sharedFonts }
+    var fontIsColor: [Bool] { Self.sharedFontIsColor }
     private var attributes: [NSAttributedString.Key: Any]
     var shapedThisFrame = 0
 
@@ -146,11 +150,11 @@ final class LineShaper {
 
     private func index(of font: CTFont) -> UInt16 {
         let key = "\(CTFontCopyPostScriptName(font))@\(CTFontGetSize(font))"
-        if let i = fontIndex[key] { return i }
-        let i = UInt16(fonts.count)
-        fonts.append(font)
-        fontIsColor.append(CTFontGetSymbolicTraits(font).contains(.traitColorGlyphs))
-        fontIndex[key] = i
+        if let i = Self.fontIndex[key] { return i }
+        let i = UInt16(Self.sharedFonts.count)
+        Self.sharedFonts.append(font)
+        Self.sharedFontIsColor.append(CTFontGetSymbolicTraits(font).contains(.traitColorGlyphs))
+        Self.fontIndex[key] = i
         return i
     }
 
