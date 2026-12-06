@@ -1,0 +1,9 @@
+/* Theme */
+@media (max-width: 600px) {
+  body > .main #title:hover {
+    color: #ff0000;
+    margin: 0 auto !important;
+    font-family: "Menlo", monospace;
+    width: calc(100% - 2em);
+  }
+}

@@ -256,6 +256,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     func purgeCaches() {
         mainWindow?.editorView.purgeCaches()
+        mainWindow?.dropInactiveHighlighting()
         Renderer.shared?.atlas.purge()
         mainWindow?.editorView.needsDisplay = true
     }

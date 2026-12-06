@@ -222,6 +222,71 @@ final class Document {
         accessingURL = nil
         for f in ownedFiles { ContainerFiles.retire(f) }
         ownedFiles.removeAll()
+        highlighterStore = nil
+    }
+
+    // MARK: Syntax highlighting (PLAN 3.7)
+
+    /// Language chosen in View › Syntax: nil follows detection, `.some(nil)` is Plain Text.
+    var syntaxOverride: SyntaxLanguage?? {
+        didSet { onStateChange?() }
+    }
+
+    /// The highlighting language: chosen, else detected from the file name, then the first line (`#!`).
+    var syntax: SyntaxLanguage? {
+        if let o = syntaxOverride { return o }
+        var head: [UInt8] = []
+        tree.forEachChunk(in: 0..<min(tree.byteCount, 256)) { head.append(contentsOf: $0); return true }
+        return SyntaxLanguage.detect(fileName: url?.lastPathComponent, firstLine: head.prefix { $0 != 10 })
+    }
+
+    private var highlighterStore: Highlighter?
+    /// A background parse landed (repaint). Set by the view showing the document.
+    var onHighlightUpdate: (() -> Void)?
+
+    /// The highlighter for the current language, or nil when highlighting is off: no language, over the 20 MB
+    /// threshold, read-only binary data or still loading.
+    var highlighter: Highlighter? {
+        guard let lang = syntax, tree.byteCount <= Highlighter.sizeLimit, loadProgress == nil, !isReadOnly else {
+            highlighterStore = nil
+            return nil
+        }
+        if highlighterStore?.language != lang {
+            Self.setUpGrammarCache()
+            let h = Highlighter(language: lang)
+            h.onUpdate = { [weak self] in MainActor.assumeIsolated { self?.onHighlightUpdate?() } }
+            highlighterStore = h
+        }
+        return highlighterStore
+    }
+
+    private var highlightDropToken = 0
+
+    /// PLAN 3.12: a tab inactive for 30 s drops its syntax tree (reparsed when shown again).
+    func noteInactive() {
+        highlightDropToken += 1
+        let token = highlightDropToken
+        DispatchQueue.main.asyncAfter(deadline: .now() + 30) { [weak self] in
+            guard let self, self.highlightDropToken == token else { return }
+            self.dropHighlighting()
+        }
+    }
+
+    func noteActive() { highlightDropToken += 1 }
+
+    /// Drops the syntax tree (inactive tab, memory pressure).
+    func dropHighlighting() { highlighterStore?.purge() }
+
+    private static var grammarCacheReady = false
+
+    /// Decompressed grammar tables are cached in the container's Caches (Vendor/tree-sitter-grammars/README.md).
+    private static func setUpGrammarCache() {
+        guard !grammarCacheReady else { return }
+        grammarCacheReady = true
+        guard let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else { return }
+        let dir = caches.appendingPathComponent("Grammars", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        setGrammarCacheDirectory(dir.path)
     }
 
     // MARK: Loading

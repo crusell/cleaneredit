@@ -20,6 +20,8 @@ final class Minimap {
         let next: Int?
         /// Runs as column << 16 | length.
         let runs: [UInt32]
+        /// Highlight kind of each run (empty without syntax highlighting).
+        let runKinds: [HighlightKind]
         /// Columns of search matches on the line (start << 16 | length).
         var marks: [UInt32]
     }
@@ -31,8 +33,11 @@ final class Minimap {
     private(set) var firstLine = 0
     private(set) var topLine = 0
     private var markSearch: TextSearch?
+    /// Syntax colors (PLAN 3.4: colored from highlighting when available); its own reader, as the strip covers
+    /// more lines than the view.
+    private var highlights: HighlightReader?
 
-    func invalidate() { lines = []; cachedVersion = -1 }
+    func invalidate() { lines = []; cachedVersion = -1; highlights = nil }
 
     /// Lines that fit: strip height / line height.
     func capacity(_ view: EditorView) -> Int { max(1, Int(view.bounds.height * view.scale / Self.linePixels)) }
@@ -62,6 +67,13 @@ final class Minimap {
     func appendQuads(_ view: EditorView, theme: EditorView.Theme, into quads: inout [Quad]) {
         let p = place(view)
         let buffer = view.buffer
+        let h = view.document.highlighter
+        h?.update(view.tree)
+        let reader = h.map { HighlightReader.current(highlights, for: $0) }
+        if reader !== highlights {
+            highlights = reader
+            lines = []
+        }
         if cachedVersion != buffer.version || cachedBuffer !== buffer || markSearch !== view.findHighlight {
             lines = []
             cachedVersion = buffer.version
@@ -71,6 +83,12 @@ final class Minimap {
         firstLine = p.first
         topLine = p.top
         let cap = capacity(view)
+        if lines.isEmpty, let highlights, view.tree.newlinesKnown {
+            // Rebuilding the strip: one query for all of its lines.
+            let tree = view.tree
+            let end = p.first + cap <= tree.newlineCount ? tree.lineStart(p.first + cap) : tree.byteCount
+            highlights.prepare(p.firstStart..<end)
+        }
         updateLines(view, from: p.firstStart, count: cap)
 
         let sc = Float(view.scale)
@@ -93,8 +111,9 @@ final class Minimap {
             if head >= line.start && (line.next.map { head < $0 } ?? true) {
                 quads.append(.solid(Float(r.minX) * sc, y, Float(r.width) * sc, lh, theme.selection))
             }
-            for run in line.runs {
-                quads.append(.solid(x0 + Float(run >> 16) * cw, y, Float(run & 0xFFFF) * cw, lh - 0.5, theme.minimapText))
+            for (i, run) in line.runs.enumerated() {
+                let color = line.runKinds.isEmpty ? theme.minimapText : theme.minimapSyntax[Int(line.runKinds[i].rawValue)]
+                quads.append(.solid(x0 + Float(run >> 16) * cw, y, Float(run & 0xFFFF) * cw, lh - 0.5, color))
             }
             for m in line.marks {
                 quads.append(.solid(x0 + Float(m >> 16) * cw, y - 0.5, max(2, Float(m & 0xFFFF) * cw), lh + 1, theme.minimapMark))
@@ -135,26 +154,42 @@ final class Minimap {
         let (end, next) = view.lineBounds(start)
         let cols = columns(view)
         let clipped = start..<min(end, start + cols * 2)
+        // Syntax kinds of the clipped bytes; a run also ends where the kind changes.
+        let kinds = highlights?.kinds(line: start, end: end).map { $0.prefix(clipped.count) }
         var runs: [UInt32] = []
-        var col = 0, runStart = -1
+        var runKinds: [HighlightKind] = []
+        var col = 0, runStart = -1, i = 0
+        var runKind = HighlightKind.plain
         var colOfByte: [UInt16] = []
         colOfByte.reserveCapacity(clipped.count + 1)
+        func endRun() {
+            runs.append(UInt32(runStart) << 16 | UInt32(min(col, cols) - runStart))
+            if kinds != nil { runKinds.append(runKind) }
+            runStart = -1
+        }
         tree.forEachChunk(in: clipped) { chunk in
             for b in chunk {
                 colOfByte.append(UInt16(min(col, 0xFFFF)))
+                let k = kinds.map { $0[$0.startIndex + i] } ?? .plain
+                i += 1
                 if UTF8Util.isContinuation(b) { continue }
                 if col >= cols { return false }
                 let blank = b == 32 || b == 9 || b == 13
                 if blank {
-                    if runStart >= 0 { runs.append(UInt32(runStart) << 16 | UInt32(col - runStart)); runStart = -1 }
+                    if runStart >= 0 { endRun() }
                 } else if runStart < 0 {
                     runStart = col
+                    runKind = k
+                } else if k != runKind {
+                    endRun()
+                    runStart = col
+                    runKind = k
                 }
                 col += b == 9 ? Self.tabColumns - col % Self.tabColumns : 1
             }
             return true
         }
-        if runStart >= 0 { runs.append(UInt32(runStart) << 16 | UInt32(min(col, cols) - runStart)) }
+        if runStart >= 0 { endRun() }
         var marks: [UInt32] = []
         if let search = view.findHighlight, let found = search.matches(in: tree, ranges: [clipped], limit: 64)?.first {
             for m in found {
@@ -164,7 +199,7 @@ final class Minimap {
                 marks.append(UInt32(ca) << 16 | UInt32(max(1, cb - ca)))
             }
         }
-        return Line(start: start, next: next, runs: runs, marks: marks)
+        return Line(start: start, next: next, runs: runs, runKinds: runKinds, marks: marks)
     }
 
     // MARK: Mouse
