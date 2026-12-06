@@ -96,10 +96,10 @@ Branch `phase-3-large-files`. PLAN section 8, Phase 3 (with 3.2, 3.3, 3.4, 3.9, 
 
 | PLAN Phase 3 item | Status |
 |---|---|
-| All large-file budgets pass on fixtures | **Partly.** See the table below. Two budgets still FAIL: scroll frame CPU p95 is just over 2 ms (also a Phase 0/1 failure), and keystroke p99 in `minified-100m.js` fails, but only in the full 5-file sequence. |
-| Hot-exit test passes with a dirty 1 GB buffer | **PASS.** 100 / 100 runs, seeds 1–100 (`build/hotexit/large-results.jsonl`). After the last code changes: 10 / 10 large (seeds 200–209) and 10 / 10 regular (seeds 300–309). |
-| Truncating the original from another process does not crash the app | **PASS.** `scripts/truncate-test.sh`, 3 / 3 cases (below). |
-| Build and tests | PASS: `scripts/build.sh`, `scripts/test.sh` (73 EditorCore, 19 SessionCore, 47 app tests). |
+| All large-file budgets pass on fixtures | **Partly.** All measured and reported below. On the final build (gate re-verification, 4 runs) these still FAIL: open 1 GB to first paint (86–121 ms, over 100 ms in 2 of 4 runs), scroll frame CPU p95 in `minified-100m.js` (3.3–3.5 ms), one scroll CPU frame over 8.3 ms in `minified-100m.js` (1 of 4 runs), and one autosave capture of 1.006 ms in 1,145. Keystroke p99 now passes in every file, including `minified-100m.js` in the 5-file sequence. |
+| Hot-exit test passes with a dirty 1 GB buffer | **PASS.** 100 / 100 runs, seeds 1–100 (`build/hotexit/large-results.jsonl`). After the last code changes: 10 / 10 large (seeds 200–209) and 10 / 10 regular (seeds 300–309). Gate re-verification on the final build: 100 / 100 large runs, seeds 1000–1099 (`build/hotexit/large-gate.jsonl`). |
+| Truncating the original from another process does not crash the app | **PASS.** `scripts/truncate-test.sh`, 3 / 3 cases (below). Gate re-verification: 3 / 3 again. |
+| Build and tests | PASS from a clean state (`build/` and package `.build/` removed): `scripts/build.sh`, `scripts/test.sh` (73 EditorCore, 19 SessionCore, 47 app unit tests + 2 app perf tests). |
 
 ### Truncation (`build/truncate.jsonl`)
 
@@ -107,7 +107,7 @@ Branch `phase-3-large-files`. PLAN section 8, Phase 3 (with 3.2, 3.3, 3.4, 3.9, 
 |---|---|
 | APFS clone, 1 GB | No crash, 0 faults. The buffer keeps the original text (1,283,965 "ERROR" matches). Index done, save OK. |
 | APFS in place (`--no-clone`), 1 GB | No crash, 0 faults. The private mapping keeps the old bytes. Save OK: it writes the buffer back. |
-| ExFAT in place, 300 MB, cold | No crash. 12,455 pages faulted and were zero-filled. The buffer is flagged damaged and read-only, and Save is refused. |
+| ExFAT in place, 300 MB, cold | No crash. 12,455 pages faulted and were zero-filled (13,059 in the gate re-run). The buffer is flagged damaged and read-only, and Save is refused. |
 
 ## Measurements vs budgets
 
@@ -116,6 +116,8 @@ Setup:
 - MacBook Air M3 (Mac15,13, 16 GB), macOS 26.7.3, Release build, sandboxed.
 - **Screen locked**, so rendering is offscreen with the GPU-completion metric, as in Phases 0 and 1.
 - The machine had 4.9 GB of swap in use during these runs.
+- These runs used the working tree of commit 34df6f6, before the two follow-up commits (cc33456, bee77b2). The
+  final build was re-measured at the gate (next section).
 - `scripts/measure.sh` was run three times (run 1 / 2 / 3). Files open in sequence, each as a new tab:
   `log-1g.log`, `single-line-500m.json`, `text-2g.txt`, `minified-100m.js`, `utf16le-256m.txt`.
 
@@ -134,6 +136,8 @@ Setup:
 | Scroll CPU frame time p95, 1 GB | < 2 ms | 2.09 / 2.12 / 2.07 ms (max 4.4 / 4.3 / 4.6) | **FAIL** (marginal; Phase 1: 2.3 ms) |
 | Scroll CPU p95, 500 MB line / 2 GB | < 2 ms | 1.93 / 1.92 / 1.84; 2.08 / 2.10 / 2.04 ms | PASS / FAIL (marginal) |
 | Scroll, no CPU frame > 8.3 ms, 1 GB / 500 MB / 2 GB | — | 0 frames over in all runs | PASS (CPU; on-screen not measured) |
+| Scroll, no CPU frame > 8.3 ms, 100 MB minified / 256 MB UTF-16 | — | minified: 1 / 2 / 1 frames over (max 7.5 / 19.2 / 464.8 ms); UTF-16: 1 / 0 / 0 (max 86.7 ms) | **FAIL** (row added at the gate; omitted before) |
+| Scroll CPU p95, 100 MB minified / 256 MB UTF-16 | < 2 ms | 4.10 / 3.99 / 4.05; 2.41 / 2.28 / 2.21 ms | **FAIL** (row added at the gate) |
 | Literal search, 1 GB, next match near cursor | < 50 ms | 0.33 / 0.33 / 0.33 ms | PASS |
 | Literal search, 1 GB, all matches (1,283,965) | < 1.5 s | 170 / 184 / 161 ms | **PASS** (5.3 s with `memmem` before the change) |
 | Literal search, 2 GB, all matches | — | 307 / 304 / 304 ms | — |
@@ -168,6 +172,8 @@ Notes:
      `CTLineGetOffsetForStringIndex` on the 1 KB segment, in `revealCaret`.
    - Not resolved. To retest on a machine that is not swapping. A cached caret-offset table per shaped segment
      would remove most of the cost either way.
+   - Not reproduced at the gate: in 4 full-sequence runs of the final build (and 2 of 34df6f6), `minified-100m.js`
+     typed at a p99 of 1.5–1.7 ms. This supports the system-state explanation.
 2. **Writer outliers.** Two generation-2 commits of 2.6 and 3.7 s, both early in a run (bookmarks created for 14
    files, plus the first journal of the 1 GB tab). They are off the main thread, and no run failed. The cause was
    not isolated.
@@ -175,6 +181,36 @@ Notes:
    endpoint-security extension scans a new file on its first open: a C probe sees 445–452 ms for the first `open`
    of a fresh 100 MB clone named `.js` or `.txt`, and 0.1 ms after that. The 1 GB and 2 GB fixtures are not delayed
    this way.
+
+### Gate re-verification (final build, bee77b2)
+
+Same machine, from a clean build. `scripts/measure.sh` four times: run 1 with the screen locked, runs 2–4 with the
+screen unlocked and `--offscreen` (in on-screen mode with the window not composited, the bench waited for a
+present that never came; offscreen keeps the numbers comparable). About 4.6 GB of swap in use.
+
+| Metric | Budget | Measured (run 1 / 2 / 3 / 4) | Result |
+|---|---|---|---|
+| Open 1 GB file to first paint | < 100 ms | 86.1 / 121.1 / 96.5 / 101.9 ms | **FAIL** in 2 of 4 (noise: 34df6f6 measured 203 / 87 ms in the same conditions) |
+| Open 2 GB / 500 MB to first paint | (< 100 ms) | 30–32; 31–40 ms | PASS |
+| 1 GB line index complete | < 1 s | 328 / 346 / 314 / 319 ms (2 GB: 622–646) | PASS |
+| Jump to end / middle, 1 GB | < 16 ms | 0.51–0.84; 2.35–3.69 ms | PASS |
+| Keystroke p99: 1 GB / 500 MB line / 2 GB | < 8 ms | 0.51–0.79 / 1.92–2.18 / 0.58–0.88 ms | PASS |
+| Keystroke p99: 100 MB minified / 256 MB UTF-16 (4th, 5th file) | < 8 ms | 1.52–1.63 / 0.43–0.48 ms (max 2.3 / 1.5) | **PASS** (note 1: not reproduced) |
+| Scroll CPU p95: 1 GB / 500 MB / 2 GB / UTF-16 | < 2 ms | 1.92–1.97 / 1.62–1.85 / 1.76–1.87 / 1.81–1.94 ms | PASS (1 GB marginal) |
+| Scroll CPU p95: 100 MB minified | < 2 ms | 3.45 / 3.32 / 3.29 / 3.28 ms | **FAIL** |
+| Scroll, no CPU frame > 8.3 ms | — | 0 over in every file and run, except minified run 4: 1 frame of 11.7 ms | **FAIL** (1 of 4 runs) |
+| Literal search 1 GB: next / all (1,283,965) | < 50 ms / < 1.5 s | 0.21–0.30 ms / 149–173 ms (2 GB all: 282–327) | PASS |
+| Memory, 1 GB open | < 80 MB | 61.8 / 63.2 / 63.4 / 63.5 MB | PASS |
+| Memory, all 5 files open | — | 101.3 / 100.8 / 99.0 / 98.9 MB | — |
+| Memory, empty window | < 35 MB | 34.8 / 36.0 / 35.9 / 35.6 MB | **FAIL** in 3 of 4 (not Phase 3 work) |
+| Cold start to first frame | < 120 ms | 499 / 437 / 497 / 665 ms | **FAIL** (first launches after a rebuild; not Phase 3 work) |
+| Streaming save 1 GB / 256 MB UTF-16 | — | 314–336 / 327–334 ms | — |
+| Transcode 256 MB UTF-16 on open | — | 879–964 ms (first paint 94–102 ms) | — |
+| App bundle size | < 20 MB | 4.7 MB | PASS |
+
+Large hot-exit harness, 100 runs (seeds 1000–1099, 1,145 commits): 0 failures. Capture on main p50 0.09, p99 0.68,
+max 1.006 ms (1 capture over 1 ms: **FAIL**, marginal). Writer p50 5.8, p99 76, max 597 ms. Restore of the 1 GB tab
+p50 10.3, max 17.3 ms. Save of it p50 328, max 747 ms. Lost typing max 9.99 s (bound checked by the harness).
 
 ## Deviations from PLAN
 
@@ -200,6 +236,10 @@ Notes:
 - Scroll frame CPU p95 of about 2.1 ms against a 2 ms budget (glyph lookups in `makeQuads`). Cold start of
   175–335 ms against 120 ms. Both are carried over from Phases 0 and 1.
 - The keystroke p99 outlier in the full measurement sequence (note 1). A per-segment caret-offset cache.
+- Scroll in `minified-100m.js` (256 KB lines): CPU p95 about 3.3 ms and an occasional frame over 8.3 ms.
+- Open 1 GB to first paint is close to the 100 ms budget (59–121 ms over 9 runs). The first frame's CPU time
+  (9–56 ms) varies most.
+- Autosave capture: 1 of 1,145 captures at 1.006 ms in the gate run.
 - Rebase onto the saved file for non-UTF-8 encodings.
 - On-screen (unlocked) frame timings. All numbers above are offscreen.
 
