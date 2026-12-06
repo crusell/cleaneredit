@@ -51,7 +51,7 @@ public final class TextSearch: @unchecked Sendable {
     /// Nil for an empty pattern. Throws for an invalid regex.
     public convenience init?(_ query: SearchQuery) throws(PCRE2Regex.Error) {
         try self.init(query, segment: 4 << 20, overlap: 64 << 10, maxOverlap: 16 << 20, chunkSize: 4 << 20,
-                      streamChunkSize: 1 << 20)
+                      streamChunkSize: 512 << 10)
     }
 
     init?(_ query: SearchQuery, segment: Int, overlap: Int, maxOverlap: Int, chunkSize: Int,

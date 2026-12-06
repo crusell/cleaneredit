@@ -72,18 +72,17 @@ public struct LiteralSearch: Sendable {
     func last(in tree: PieceTree, _ range: Range<Int>) -> Int? {
         let n = needle.count
         guard range.count >= n else { return nil }
-        var buffer = [UInt8](repeating: 0, count: Self.bufferSize(for: range.count, needle: n))
+        let buffer = PageBuffer(capacity: Self.bufferSize(for: range.count, needle: n))
+        defer { withExtendedLifetime(buffer) {} }   // `buffer.base` is used past its last direct use
         var windowEnd = range.upperBound - n + 1          // match starts are < windowEnd
         while windowEnd > range.lowerBound {
             let windowStart = max(range.lowerBound, windowEnd - Self.windowSize)
             let bytesEnd = min(range.upperBound, windowEnd + n - 1)
-            let len = fill(&buffer, tree, windowStart..<bytesEnd)
+            let len = fill(buffer.base, tree, windowStart..<bytesEnd)
             var found: Int?
-            buffer.withUnsafeBytes { p in
-                forEachMatch(p.baseAddress!, len) { at in
-                    if windowStart + at < windowEnd { found = windowStart + at }
-                    return true
-                }
+            forEachMatch(buffer.base, len) { at in
+                if windowStart + at < windowEnd { found = windowStart + at }
+                return true
             }
             if let found { return found }
             windowEnd = windowStart
@@ -95,7 +94,8 @@ public struct LiteralSearch: Sendable {
     func scan(_ tree: PieceTree, _ range: Range<Int>, onWindow: () -> Bool = { true }, _ body: (Int) -> Bool) {
         let n = needle.count
         guard n > 0, range.count >= n else { return }
-        var buffer = [UInt8](repeating: 0, count: Self.bufferSize(for: range.count, needle: n))
+        let buffer = PageBuffer(capacity: Self.bufferSize(for: range.count, needle: n))
+        defer { withExtendedLifetime(buffer) {} }   // `buffer.base` is used past its last direct use
         var windowStart = range.lowerBound
         var nextAllowed = range.lowerBound
         while windowStart <= range.upperBound - n {
@@ -104,16 +104,14 @@ public struct LiteralSearch: Sendable {
             let from = max(windowStart, nextAllowed)
             if from < windowEnd {
                 let bytesEnd = min(range.upperBound, windowEnd + n - 1)
-                let len = fill(&buffer, tree, from..<bytesEnd)
+                let len = fill(buffer.base, tree, from..<bytesEnd)
                 var stop = false
-                buffer.withUnsafeBytes { p in
-                    forEachMatch(p.baseAddress!, len) { at in
-                        let s = from + at
-                        guard s < windowEnd else { return false }
-                        nextAllowed = s + n
-                        if !body(s) { stop = true; return false }
-                        return true
-                    }
+                forEachMatch(buffer.base, len) { at in
+                    let s = from + at
+                    guard s < windowEnd else { return false }
+                    nextAllowed = s + n
+                    if !body(s) { stop = true; return false }
+                    return true
                 }
                 if stop { return }
             }
@@ -125,19 +123,17 @@ public struct LiteralSearch: Sendable {
     static func bufferSize(for rangeCount: Int, needle n: Int) -> Int { min(rangeCount, windowSize + n) }
 
     /// Copies `range` of `tree` into `buffer` (folded when case-insensitive); returns the byte count.
-    private func fill(_ buffer: inout [UInt8], _ tree: PieceTree, _ range: Range<Int>) -> Int {
+    private func fill(_ dst: UnsafeMutableRawPointer, _ tree: PieceTree, _ range: Range<Int>) -> Int {
         var len = 0
         let fold = !caseSensitive
-        buffer.withUnsafeMutableBytes { dst in
-            tree.forEachChunk(in: range) { chunk in
-                if fold {
-                    for (k, b) in chunk.enumerated() { dst[len + k] = Self.fold(b) }
-                } else {
-                    dst.baseAddress!.advanced(by: len).copyMemory(from: chunk.baseAddress!, byteCount: chunk.count)
-                }
-                len += chunk.count
-                return true
+        tree.forEachChunk(in: range) { chunk in
+            if fold {
+                for (k, b) in chunk.enumerated() { dst.storeBytes(of: Self.fold(b), toByteOffset: len + k, as: UInt8.self) }
+            } else {
+                (dst + len).copyMemory(from: chunk.baseAddress!, byteCount: chunk.count)
             }
+            len += chunk.count
+            return true
         }
         return len
     }

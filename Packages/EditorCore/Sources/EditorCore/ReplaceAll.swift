@@ -27,7 +27,10 @@ extension TextSearch {
                            progress: @escaping (Double) -> Void = { _ in })
         async throws(PCRE2Regex.Error) -> ReplaceAllResult? {
         do {
-            if let plan = try await collect(tree, template, maxEdits: maxEdits, workers: workers) {
+            // Count first (parallel, cheap) rather than collect up to `maxEdits` edits and drop them: those arrays,
+            // built on worker threads, stayed in malloc's regions after a rewrite (about 11 MB in the 1 GB log).
+            guard let n = try await count(in: tree, workers: workers) else { return nil }
+            if n <= maxEdits, let plan = try await collect(tree, template, maxEdits: maxEdits, workers: workers) {
                 return .edits(plan)
             }
             if Task.isCancelled { return nil }
@@ -95,7 +98,7 @@ extension TextSearch {
     // MARK: Streamed rewrite
 
     private struct Transformed: Sendable {
-        var bytes: [UInt8]
+        var bytes: PageBuffer
         var count: Int
         /// The document range the bytes replace: from the chunk start to max(chunk end, end of its last match).
         var end: Int
@@ -103,17 +106,16 @@ extension TextSearch {
 
     private func transformChunk(_ tree: PieceTree, from: Int, to: Int, _ template: ReplacementTemplate,
                                 ctx: Context) throws(PCRE2Regex.Error) -> Transformed? {
-        var out: [UInt8] = []
-        out.reserveCapacity(to - from + 4096)
+        let out = PageBuffer(capacity: to - from + 4096)
         var copied = from
         var n = 0
         func copy(_ r: Range<Int>) {
-            tree.forEachChunk(in: r) { out.append(contentsOf: $0); return true }
+            tree.forEachChunk(in: r) { out.append($0); return true }
         }
         let upper = Self.startsBound(to, tree)
         let finished = try scan(tree, starts: from..<upper, context: ctx, isCancelled: { Task.isCancelled }) { r, subject, _ in
             if r.lowerBound > copied { copy(copied..<r.lowerBound) }
-            template.expand(into: &out, subject: subject, matcher: ctx.matcher)
+            template.expand(subject: subject, matcher: ctx.matcher) { out.append($0) }
             copied = r.upperBound
             n += 1
             return true
@@ -135,7 +137,7 @@ extension TextSearch {
         let docSize = max(1, tree.byteCount)
         let ok: Bool
         do {
-            ok = try await Self.parallel(chunks: starts.count, workers: workers, maxAhead: 2 * workers, { i in
+            ok = try await Self.parallel(chunks: starts.count, workers: workers, maxAhead: workers, { i in
                 let hi = Self.chunkEnd(starts, i, tree)
                 return try self.transformChunk(tree, from: starts[i], to: hi, template, ctx: Context(self))
             }, ordered: { i, r in
@@ -148,7 +150,7 @@ extension TextSearch {
                     guard let fixed = try self.transformChunk(tree, from: prevEnd, to: hi, template, ctx: ctx) else { return false }
                     r = fixed
                 }
-                try sink.write(r.bytes)
+                try withExtendedLifetime(r.bytes) { try sink.write(r.bytes.bytes) }
                 total += r.count
                 prevEnd = r.end
                 progress(Double(r.end) / Double(docSize))
@@ -184,25 +186,21 @@ private struct OutputSink {
         self.fd = fd
     }
 
-    mutating func write(_ bytes: [UInt8]) throws {
-        bytes.withUnsafeBytes { b in
-            var o = 0
-            while o < b.count {
-                let n = min(b.count - o, LineIndex.chunkSize - fill)
-                current += UInt32(countNewlines(b.baseAddress! + o, n))
-                fill += n
-                o += n
-                if fill == LineIndex.chunkSize { counts.append(current); current = 0; fill = 0 }
-            }
+    mutating func write(_ b: UnsafeRawBufferPointer) throws {
+        var o = 0
+        while o < b.count {
+            let n = min(b.count - o, LineIndex.chunkSize - fill)
+            current += UInt32(countNewlines(b.baseAddress! + o, n))
+            fill += n
+            o += n
+            if fill == LineIndex.chunkSize { counts.append(current); current = 0; fill = 0 }
         }
-        if fd < 0 { memory.append(contentsOf: bytes); return }
-        try bytes.withUnsafeBytes { b in
-            var o = 0
-            while o < b.count {
-                let n = Darwin.write(fd, b.baseAddress! + o, b.count - o)
-                if n < 0 { if errno == EINTR { continue }; throw SystemError(code: errno) }
-                o += n
-            }
+        if fd < 0 { memory.append(contentsOf: b); return }
+        o = 0
+        while o < b.count {
+            let n = Darwin.write(fd, b.baseAddress! + o, b.count - o)
+            if n < 0 { if errno == EINTR { continue }; throw SystemError(code: errno) }
+            o += n
         }
     }
 

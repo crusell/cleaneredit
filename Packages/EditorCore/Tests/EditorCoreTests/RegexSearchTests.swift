@@ -205,6 +205,17 @@ func tinySearch(_ pattern: String, regex: Bool = true, caseSensitive: Bool = tru
         }
     }
 
+    /// A rewrite whose output outgrows its chunk buffer, from malloc'd into mapped pages (`PageBuffer`).
+    @Test func rewriteGrowsChunkOutput() async throws {
+        let tree = PieceTree(Array(repeating: UInt8(ascii: "a"), count: 100_000))
+        let s = try #require(try TextSearch(SearchQuery("a", isRegex: false)))
+        let r = try await s.replaceAll(in: tree, with: ReplacementTemplate(literal: "0123456789"), maxEdits: 0,
+                                       outputDirectory: nil)
+        guard case .rewritten(let t, let n, _) = try #require(r) else { Issue.record("expected rewrite"); return }
+        #expect(n == 100_000)
+        #expect(t.copyBytes(0..<t.byteCount) == Array(String(repeating: "0123456789", count: 100_000).utf8))
+    }
+
     /// A match from an earlier chunk that swallows the last chunk still leaves the empty match at the end.
     @Test func rewriteKeepsEmptyMatchAtEndAfterSwallowedChunk() async throws {
         let tree = fragmentedTree(Array("b".utf8) + [UInt8](repeating: 97, count: 40))

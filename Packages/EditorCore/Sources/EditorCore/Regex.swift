@@ -230,11 +230,16 @@ public struct ReplacementTemplate: Sendable, Equatable {
 
     /// Appends the replacement for the last match of `matcher` in `subject` to `out`.
     func expand(into out: inout [UInt8], subject: UnsafeRawBufferPointer, matcher: PCRE2Matcher?) {
+        expand(subject: subject, matcher: matcher) { out.append(contentsOf: $0) }
+    }
+
+    /// The replacement for the last match of `matcher` in `subject`, as pieces in order.
+    func expand(subject: UnsafeRawBufferPointer, matcher: PCRE2Matcher?, _ emit: (UnsafeRawBufferPointer) -> Void) {
         for p in parts {
             switch p {
-            case .text(let t): out.append(contentsOf: t)
+            case .text(let t): t.withUnsafeBytes(emit)
             case .group(let i):
-                if let r = matcher?.group(i) { out.append(contentsOf: subject[r]) }
+                if let r = matcher?.group(i) { emit(UnsafeRawBufferPointer(rebasing: subject[r])) }
             }
         }
     }

@@ -44,10 +44,13 @@ search and replace, 3.10 command palette, 7).
     - invalid patterns show the PCRE2 message and offset
   - Templates: `$n`, `${n}`, `\1`–`\9`, `$$`, `\n`, `\t`, `\\`.
 - **Replace All** (`ReplaceAll.swift`, `Document.replaceAll`):
-  - Up to 100k matches, the edits are collected in parallel and applied as one transaction of piece edits.
-  - Above 100k matches, the replaced text is streamed in document order into `buffers/replace-XXXXXXXX.orig` (1 MB
-    chunks, at most 2 per worker in flight). Newline counts are taken during the write. The file is fsynced and
-    mapped, and the tree is reset to it with the old add buffer.
+  - The matches are counted first (parallel). Up to 100k, the edits are collected in parallel and applied as one
+    transaction of piece edits.
+  - Above 100k matches, the replaced text is streamed in document order into `buffers/replace-XXXXXXXX.orig`
+    (512 KB chunks, at most one per worker in flight). Newline counts are taken during the write. The file is
+    fsynced and mapped, and the tree is reset to it with the old add buffer.
+  - Chunk output buffers and the literal engine's window buffers from 256 KB up live in their own mapped pages
+    (`PageBuffer`), not in malloc. See "Memory after Replace All" below.
   - Either way it is one undo step. The document is read-only while it runs, with "Replacing… N%" in the status bar.
     The operation can be cancelled, and closing the tab cancels it.
 - **Command palette** (`CommandPalette.swift`, EditorCore `Fuzzy.swift`):
@@ -68,15 +71,15 @@ search and replace, 3.10 command palette, 7).
   - Click jumps; drag scrolls.
 - **Bench** (`Bench.swift`): a `power` event for the 1 GB log fixture (results below).
 - **Tests:**
-  - EditorCore, 101 tests in total. New suites:
+  - EditorCore, 103 tests in total. New suites:
     - `MultiCursorTests`
     - `RegexSearchTests`: reference comparison across window and chunk sizes, CR LF, invalid UTF-8, empty
       matches, lookbehind, limits, cancel
-    - `ReplaceAllTests`: piece edits vs streamed rewrite, file output
+    - `ReplaceAllTests`: piece edits vs streamed rewrite, file output, chunk output outgrowing its buffer
     - `FuzzyTests`
     - `SingleReplaceTests`
   - Perf tests: 1,000 cursors, parallel regex/literal count, streamed Replace All.
-  - App, 61 tests in total (`PowerEditingTests`, 12 new): typing, deleting and moving at every cursor; IME
+  - App, 62 tests in total (`PowerEditingTests`, 13 new): typing, deleting and moving at every cursor; IME
     mirroring; split and clipboard; occurrences; Cmd-click and Option-drag; minimap; regex replace and Replace All
     with undo; invalid and pathological patterns; Replace All above the threshold as one undo step; Select All
     Matches; palette line, command, heading and tab modes.
@@ -85,41 +88,61 @@ search and replace, 3.10 command palette, 7).
 
 | PLAN Phase 4 item | Status |
 |---|---|
-| Replace all with 1M matches in the 1 GB fixture completes as one undo step within the memory budget | **Partly.** 1,283,965 matches in 454 ms, one undo step; undo takes 5.4 ms and restores a clean document. Footprint went from 72.2 MB (settled) to a 96.6 MB peak and stays at 96.3 MB after the replace and its undo. That is over the 80 MB "1 GB file open" figure, which is for an unedited file; PLAN has no separate budget for an edited one. Where the retained 24 MB comes from was not investigated (deferred). |
-| 1,000 cursors type within the keystroke budget | **PASS.** 1,000 cursors in the 1 GB log, 100 keystrokes, each with a frame: p99 3.55 ms, max 4.90 ms (budget < 8 ms). |
-| A pathological pattern is stopped by the limit, UI stays responsive | **PASS.** `^(\S+\s?)*\d{20}$` over 1 GB: "Pattern too expensive" after 45 ms. The longest main-thread gap while it ran was 6.0 ms (5 ms timer). App test: same check on a small file. |
-| Minimap on: scroll budget holds in the 1 GB fixture and footprint grows < 5 MB | **PASS** (offscreen, see setup). 600 frames: CPU p99 3.67 ms, max 4.28 ms, 0 over 8.3 ms. Footprint 96.2 → 96.3 MB (+0.1 MB). |
-| Build and tests | PASS: `scripts/build.sh`; `scripts/test.sh` (101 EditorCore, 19 SessionCore, 61 app). |
+| Replace all with 1M matches in the 1 GB fixture completes as one undo step within the memory budget | **PASS.** 1,283,965 matches in 482 ms, one undo step; undo takes 3.8 ms and restores a clean document. Footprint 65.5 MB settled before, 72.1 MB peak while it runs, 65.7 MB settled after. All under the 80 MB "1 GB file open" budget. |
+| 1,000 cursors type within the keystroke budget | **PASS.** 1,000 cursors in the 1 GB log, 100 keystrokes, each with a frame: p99 3.67 ms, max 3.85 ms (budget < 8 ms). |
+| A pathological pattern is stopped by the limit, UI stays responsive | **PASS.** `^(\S+\s?)*\d{20}$` over 1 GB: "Pattern too expensive" after 47 ms. The longest main-thread gap while it ran was 6.3 ms (5 ms timer). App test: same check on a small file. |
+| Minimap on: scroll budget holds in the 1 GB fixture and footprint grows < 5 MB | **PASS** (offscreen, see setup). 600 frames: CPU p99 3.65 ms, max 4.36 ms, 0 over 8.3 ms. Footprint 65.6 → 67.4 MB (+1.8 MB). |
+| Build and tests | PASS: `scripts/build.sh`; `scripts/test.sh` (103 EditorCore, 19 SessionCore, 62 app). |
 
 ## Measurements vs budgets
 
 Setup:
 
-- MacBook Air M3 (Mac15,13), macOS 26.7.3, Release build, sandboxed, `scripts/measure.sh` (`build/measure-p4.jsonl`).
+- MacBook Air M3 (Mac15,13), 16 GB, macOS 26.7.3, Release build, sandboxed, `scripts/measure.sh`
+  (`build/measure-gate3-1.jsonl`, `build/measure-gate3-2.jsonl`; gate re-measurement after the memory fix below).
 - **Screen locked**, so rendering is offscreen and frame times are GPU completion, as in earlier phases.
-- The table uses one run, the second of two; the first gave similar numbers.
+- The table uses one run, the second of two; the first gave similar numbers (Replace All peak 72.4 MB, after
+  65.7 MB; minimap +1.7 MB).
 - Steps run in this order on the 1 GB log after the regular file measurements: 1,000 cursors, literal count, regex
   count, pathological pattern, a 3 s settle, Replace All and its undo, then the minimap scroll.
 
 | Metric (1 GB log, 8 cores) | Budget | Measured |
 |---|---|---|
-| 1,000-cursor keystroke to frame, p99 | < 8 ms | 3.55 ms (p50 1.25, max 4.90) |
-| Literal "ERROR", all matches (parallel `count`) | < 1.5 s | 17.3 ms (1,283,965). The Phase 3 single-threaded bench path is still in the file event: 191 ms. |
-| Regex `status=5\d\d ms=\d{3}`, all matches (JIT, parallel) | < 2 s | 63.0 ms (1,392,049) |
+| 1,000-cursor keystroke to frame, p99 | < 8 ms | 3.67 ms (p50 0.77, max 3.85) |
+| Literal "ERROR", all matches (parallel `count`) | < 1.5 s | 26.3 ms (1,283,965). The Phase 3 single-threaded bench path is still in the file event: 182 ms. |
+| Regex `status=5\d\d ms=\d{3}`, all matches (JIT, parallel) | < 2 s | 61.6 ms (1,392,049) |
 | Regex next match from the middle | < 50 ms (literal budget) | 0.005 ms |
-| Pathological pattern stopped | UI responsive | 45 ms; longest main-thread gap 6.0 ms |
-| Replace All "ERROR" → "FAULT", 1.28M matches | one undo step | 454 ms, 1 step, undo 5.4 ms |
-| Footprint during Replace All | (80 MB for 1 GB unedited) | 72.2 settled before, 96.6 peak, 96.3 settled after |
-| Scroll with minimap, CPU per frame | < 2 ms mean, none > 8.3 ms | mean 1.48, p99 3.67, max 4.28, 0 over |
-| Scroll without minimap, same file and run | same | mean 1.42, p99 3.75, max 4.21, 0 over (from the regular file measurements) |
-| Minimap extra footprint | < 5 MB | +0.1 MB |
+| Pathological pattern stopped | UI responsive | 47 ms; longest main-thread gap 6.3 ms |
+| Replace All "ERROR" → "FAULT", 1.28M matches | one undo step | 482 ms, 1 step, undo 3.8 ms |
+| Footprint during Replace All | 80 MB (1 GB file open) | 65.5 settled before, 72.1 peak, 65.7 settled after |
+| Scroll with minimap, CPU per frame | < 2 ms mean, none > 8.3 ms | mean 1.49, p99 3.65, max 4.36, 0 over |
+| Scroll without minimap, same file and run | same | mean 1.23, p99 2.83, max 4.03, 0 over (from the regular file measurements) |
+| Minimap extra footprint | < 5 MB | +1.8 MB |
 
 EditorCore perf tests (Release, 256 MB in memory, `scripts/test.sh --perf`):
 
-- 1,000 cursors × 100 keystrokes: 12 ms in total.
+- 1,000 cursors × 100 keystrokes: 10 ms in total.
 - Regex parallel count: about 3 ms.
-- Literal parallel count: 3.4 ms, against 9 ms single-threaded.
-- Streamed Replace All with 3.3M matches: about 1.3 s; average Memory Physical delta about 6 MB.
+- Literal parallel count: 5.7 ms, against 9 ms single-threaded.
+- Streamed Replace All with 3.3M matches: about 1.4 s; average Memory Physical delta about 0 MB.
+
+### Memory after Replace All (fixed at the gate)
+
+The first measurement had Replace All at 72.2 MB settled before, 96.6 MB peak and 96.3 MB settled after, over the
+80 MB budget. `vmmap` showed the extra as free memory in malloc's small regions (about 50 MB of fragmentation with
+14 MB live), which `malloc_zone_pressure_relief` did not return. A C reproduction confirmed that megabyte buffers
+allocated on several threads and freed on another stay dirty after the free. A scratch harness on the 1 GB log
+showed the retained memory grew with the worker count (about 4 MB per worker). Changes:
+
+- `PageBuffer` (EditorCore `Bytes.swift`): buffers from 256 KB up are `mmap`ed and `munmap`ed. It is used for the
+  rewrite's chunk output and the literal engine's window buffer.
+- Replace All counts first and collects piece edits only when there are at most 100k matches. It no longer collects
+  100k edits and then drops them, which had left about 11 MB.
+- Stream chunks are 512 KB with at most one per worker in flight (were 1 MB, two per worker). This halves the
+  transient peak (+7 MB instead of +14 MB) for about 5% more time.
+
+Cost: fresh mapped pages are zero-filled on every chunk, so the parallel literal count is a little slower (26 ms vs
+17-19 ms on 1 GB, 5.7 vs 3.4 ms in the perf test). That is still far inside the budget.
 
 ## Deviations from PLAN
 
@@ -141,7 +164,11 @@ EditorCore perf tests (Release, 256 MB in memory, `scripts/test.sh --perf`):
 
 ## Deferred
 
-- Investigate the 24 MB that stays after a streamed Replace All and its undo (96.3 MB vs 72.2 MB settled).
+- The literal engine copies every window into a buffer, even when the range is contiguous in the mapping (an
+  unedited file). Scanning the mapping in place would avoid the copy and the page faults.
+- The regex engine's `Context.scratch` is a malloc'd array of 4 MB or more per chunk, used only when a window spans
+  non-adjacent pieces (an edited document). It could leave memory in malloc after a parallel regex count or Replace
+  All on a heavily edited document. Not measured.
 - Move the Phase 3 `search` bench (the `searchAllMs` field) to `TextSearch`'s parallel count. Today the file event
   still times the old single-threaded path.
 - Persist secondary cursors in the session manifest.
