@@ -24,6 +24,9 @@ extension Bench {
             f["blocks"] = p.blocks.count
             DispatchQueue.main.asyncAfter(deadline: .now() + Bench.settle) {
                 f["footprintPreviewOnMB"] = Bench.mb(MemoryStats.physFootprint())
+                // The script samples WebKit's processes now (scripts/measure-markdown.sh).
+                Report.emit("previewOpen", [:])
+                DispatchQueue.main.asyncAfter(deadline: .now() + 4) {
                 self.previewTyping(doc, view, p, f) { f in
                     var f = f
                     wc.closePreview()
@@ -31,6 +34,7 @@ extension Bench {
                         f["footprintPreviewClosedMB"] = Bench.mb(MemoryStats.physFootprint())
                         then(f)
                     }
+                }
                 }
             }
         }

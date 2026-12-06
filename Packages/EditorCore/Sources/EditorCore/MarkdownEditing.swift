@@ -494,7 +494,7 @@ extension EditBuffer {
         guard b.count < 4096, !b.contains(where: { $0 <= 32 }) else { return false }
         for scheme in ["http://", "https://", "mailto:", "ftp://"] {
             let s = Array(scheme.utf8)
-            if b.count > s.count, b.prefix(s.count).map({ $0 | 0x20 == $0 ? $0 : $0 | 0x20 }) == s { return true }
+            if b.count > s.count, b.prefix(s.count).map({ $0 | 0x20 }) == s { return true }
         }
         return false
     }
