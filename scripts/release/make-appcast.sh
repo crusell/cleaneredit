@@ -8,12 +8,13 @@
 # Usage: scripts/release/make-appcast.sh DIR
 set -euo pipefail
 source "$(dirname "$0")/common.sh"
-DIR="${1:?usage: make-appcast.sh DIR}"
+DIR=$(abspath "${1:?usage: make-appcast.sh DIR}")
 need_env CE_DOWNLOAD_URL_PREFIX
 need_sparkle
 KEY=()
 [[ -n "${CE_ED_KEY_FILE:-}" ]] && KEY=(--ed-key-file "$CE_ED_KEY_FILE")
-"$SPARKLE_BIN/generate_appcast" "${KEY[@]}" --download-url-prefix "$CE_DOWNLOAD_URL_PREFIX" \
+# ${KEY[@]+...}: bash 3.2 (macOS /bin/bash) treats an empty array as unbound under set -u.
+"$SPARKLE_BIN/generate_appcast" ${KEY[@]+"${KEY[@]}"} --download-url-prefix "$CE_DOWNLOAD_URL_PREFIX" \
   --maximum-deltas 0 "$DIR"
 grep -q 'sparkle:edSignature' "$DIR/appcast.xml" || { echo "error: appcast has no EdDSA signatures" >&2; exit 1; }
 echo "Wrote $DIR/appcast.xml"

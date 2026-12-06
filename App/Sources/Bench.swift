@@ -25,6 +25,13 @@ final class Bench {
         let locked = (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool ?? false
         screenLocked = locked
         EditorView.renderOffscreen = locked || CommandLine.arguments.contains("--offscreen")
+        // Default settings, not the user's (minimap, folder excludes): the Release build shares the installed app's
+        // defaults. Set before any window reads them.
+        let suite = "org.cleaneredit.CleanerEdit.bench"
+        if let d = UserDefaults(suiteName: suite) {
+            d.removePersistentDomain(forName: suite)
+            Preferences.defaults = d
+        }
     }
 
     private let screenLocked: Bool

@@ -165,6 +165,18 @@ final class ReleaseTests: XCTestCase {
         XCTAssertEqual(v.accessibilityVisibleCharacterRange(), NSRange(location: 0, length: 20))
     }
 
+    func testSetValueRewritesOnlyTheChangedSpan() throws {
+        let doc = Document()
+        // An invalid byte (0xFF) shows as U+FFFD; setting the value back must not rewrite it.
+        doc.buffer.replace(0..<0, with: Array("a".utf8) + [0xFF] + Array("b😀c\n".utf8))
+        doc.buffer.setCaret(0)
+        let v = try XCTUnwrap(EditorView(document: doc))
+        let value = try XCTUnwrap(v.accessibilityValue() as? String)
+        v.setAccessibilityValue(value.replacingOccurrences(of: "c", with: "XY"))
+        XCTAssertEqual(doc.tree.copyBytes(0..<doc.tree.byteCount), Array("a".utf8) + [0xFF] + Array("b😀XY\n".utf8))
+        XCTAssertEqual(doc.buffer.selection.head, 9, "caret after the change")
+    }
+
     func testValueIsASlidingWindowInLargeDocuments() throws {
         let lines = (0..<20_000).map { "line \($0)" }.joined(separator: "\n")
         let v = try makeView(lines)

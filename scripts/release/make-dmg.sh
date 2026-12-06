@@ -4,8 +4,8 @@
 # Usage: scripts/release/make-dmg.sh APP OUT.dmg
 set -euo pipefail
 source "$(dirname "$0")/common.sh"
-APP="${1:?usage: make-dmg.sh APP OUT.dmg}"
-OUT="${2:?usage: make-dmg.sh APP OUT.dmg}"
+APP=$(abspath "${1:?usage: make-dmg.sh APP OUT.dmg}")
+OUT=$(abspath "${2:?usage: make-dmg.sh APP OUT.dmg}")
 STAGE=$(mktemp -d)
 trap 'rm -rf "$STAGE"' EXIT
 ditto "$APP" "$STAGE/CleanerEdit.app"

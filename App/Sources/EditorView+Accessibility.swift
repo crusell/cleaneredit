@@ -14,11 +14,24 @@ extension EditorView {
     override func accessibilityNumberOfCharacters() -> Int { inputWindow().length }
     override func isAccessibilityFocused() -> Bool { window?.firstResponder === self }
 
-    /// Editing through accessibility (Voice Control, Switch Control): replaces the window's text, as one edit.
+    /// Editing through accessibility (Voice Control, Switch Control): replaces the part of the window's text that
+    /// differs, as one edit. Only that span is rewritten, so bytes the window shows as U+FFFD (invalid UTF-8) outside
+    /// it are kept, and the caret ends after the change.
     override func setAccessibilityValue(_ value: Any?) {
         guard let s = value as? String, canEdit() else { return }
         let w = inputWindow()
-        buffer.replace(w.range, with: Array(s.utf8), kind: .other, name: "Typing")
+        let old = w.utf16, new = Array(s.utf16)
+        var p = 0
+        while p < old.count, p < new.count, old[p] == new[p] { p += 1 }
+        var q = 0
+        while q < old.count - p, q < new.count - p, old[old.count - 1 - q] == new[new.count - 1 - q] { q += 1 }
+        // Never split a surrogate pair: the shared prefix and suffix end on code point boundaries.
+        if p > 0, UTF16.isLeadSurrogate(old[p - 1]) { p -= 1 }
+        if q > 0, UTF16.isTrailSurrogate(old[old.count - q]) { q -= 1 }
+        guard p < old.count - q || p < new.count - q else { return }
+        let range = w.byteOffset(forUTF16: p)..<w.byteOffset(forUTF16: old.count - q)
+        let text = String(decoding: new[p..<(new.count - q)], as: UTF16.self)
+        buffer.replace(range, with: Array(text.utf8), kind: .other, name: "Typing")
         textChanged()
     }
 

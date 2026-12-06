@@ -364,7 +364,9 @@ def main():
             size = 2 * MB
         path = os.path.join(restore, "file-%02d.%s" % (i, ext))
         if force or not os.path.exists(path):
-            fn(path, size)
+            # Written under a temporary name: an interrupted run must not leave a short file that counts as done.
+            fn(path + ".tmp", size)
+            os.replace(path + ".tmp", path)
     print("ok   %s (30 files)" % restore)
     # Folders (Phase 5): 100k small files for the index budgets; 50k files of ~21 KB (about 1 GB) for find in files.
     folder_fixture(os.path.join(out, "folder-100k"), 100_000, 200, "v1")

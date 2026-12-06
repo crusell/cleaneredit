@@ -1,4 +1,7 @@
-# Shared by scripts/release/*.sh (sourced).
+# Shared by scripts/release/*.sh (sourced). Runs from the repository root; `abspath` resolves a path argument
+# against the directory the script was started from.
+CALLER_DIR="$PWD"
+abspath() { if [[ "$1" == /* ]]; then echo "$1"; else echo "$CALLER_DIR/$1"; fi; }
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 SPARKLE_BIN="build/DerivedData/SourcePackages/artifacts/sparkle/Sparkle/bin"
 need_sparkle() {

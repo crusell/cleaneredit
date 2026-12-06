@@ -4,7 +4,7 @@
 # Usage: CE_NOTARY_PROFILE=cleaneredit scripts/release/notarize.sh build/release/CleanerEdit-1.0.0.dmg
 set -euo pipefail
 source "$(dirname "$0")/common.sh"
-FILE="${1:?usage: notarize.sh FILE.dmg}"
+FILE=$(abspath "${1:?usage: notarize.sh FILE.dmg}")
 need_env CE_NOTARY_PROFILE
 xcrun notarytool submit "$FILE" --keychain-profile "$CE_NOTARY_PROFILE" --wait
 xcrun stapler staple "$FILE"
