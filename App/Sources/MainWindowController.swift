@@ -479,7 +479,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         if doc.hasExternalConflict { parts.append("Changed on disk") }
         if doc.isLarge { parts.append(doc.isUncloned ? "Large file (not cloned)" : "Large file") }
         if let syntax = doc.syntax {
-            parts.append(doc.tree.byteCount > Highlighter.sizeLimit ? "\(syntax.displayName) (not highlighted)" : syntax.displayName)
+            let off = doc.tree.byteCount > Highlighter.sizeLimit || doc.isReadOnly
+            parts.append(off ? "\(syntax.displayName) (not highlighted)" : syntax.displayName)
         } else {
             parts.append("Plain Text")
         }

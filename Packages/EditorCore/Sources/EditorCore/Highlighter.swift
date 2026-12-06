@@ -311,6 +311,8 @@ public final class Highlighter: @unchecked Sendable {
                 if !ok { return false }
             case .anyOf(let cap, let values, let negate):
                 if !check(nodes(cap), { values.contains(bytes($0)) }, negate: negate, any: false) { return false }
+            case .never:
+                return false
             }
         }
         return true
@@ -408,12 +410,16 @@ extension PieceTree {
 // MARK: - Grammars and queries
 
 /// A text predicate of a query pattern (`#eq?`, `#match?`, `#any-of?` and their `not-`/`any-` forms). Other
-/// predicates and directives (`#set!`, `#is?`, `#is-not?`) cannot be evaluated here and pass.
+/// predicates and directives (`#set!`, `#is?`) cannot be evaluated here and pass. There is no locals query, so
+/// `#is-not? local` is decided by the pattern's other predicates: with a name test (JS `console`, `require`) the
+/// node is assumed global and it passes; alone (Ruby's catch-all `(identifier)`, which would otherwise color every
+/// variable as a method) it never passes.
 enum Predicate: @unchecked Sendable {
     enum Value { case text([UInt8]), capture(UInt32) }
     case equal(UInt32, Value, negate: Bool, any: Bool)
     case match(UInt32, PCRE2Regex?, negate: Bool, any: Bool)
     case anyOf(UInt32, Set<[UInt8]>, negate: Bool)
+    case never
 }
 
 /// A compiled query with the highlight kind of each capture and the predicates of each pattern. Immutable; shared
@@ -453,6 +459,7 @@ final class HighlightQuery: @unchecked Sendable {
             return String(decoding: UnsafeRawBufferPointer(start: p, count: Int(len)), as: UTF8.self)
         }
         var out: [Predicate] = []
+        var notLocal = false
         var i = 0
         while i < Int(count) {
             var args: [TSQueryPredicateStep] = []
@@ -465,6 +472,11 @@ final class HighlightQuery: @unchecked Sendable {
             if negate { name.removeFirst(4) }
             let any = name.hasPrefix("any-") && name != "any-of?"
             if any { name.removeFirst(4) }
+            if name == "is-not?", rest.count == 1, let v = rest.first, v.type == TSQueryPredicateStepTypeString,
+               string(v.value_id) == "local" {
+                notLocal = true
+                continue
+            }
             guard let cap = rest.first, cap.type == TSQueryPredicateStepTypeCapture else { continue }
             let values = rest.dropFirst()
             switch name {
@@ -482,6 +494,7 @@ final class HighlightQuery: @unchecked Sendable {
                 continue
             }
         }
+        if notLocal && out.isEmpty { out.append(.never) }
         return out
     }
 }

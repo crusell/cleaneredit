@@ -71,3 +71,8 @@
 20:8 keyword "default"
 20:16 type "Editor"
 20:22 punctuation ";"
+21:1 builtin "console"
+21:8 punctuation "."
+21:9 function "log"
+21:12 punctuation "("
+21:15 punctuation ");"

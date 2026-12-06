@@ -18,3 +18,4 @@ class Editor extends Base {
 const re = /ab+c/g;
 const el = <div className="x">{name}</div>;
 export default Editor;
+console.log(re);
