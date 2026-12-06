@@ -36,7 +36,8 @@ final class Document {
     private let presenter = FilePresenter()
     private var accessingURL: URL?
     private var diskStamp: DiskStamp?
-    private var indexTask: Task<Void, Never>?
+    /// One per source: a reload starts a new index, and the old one still fills in the undo snapshots over its source.
+    private var indexTasks: [Task<Void, Never>] = []
     private var presenting = false
 
     var displayName: String { url?.lastPathComponent ?? "Untitled" }
@@ -68,7 +69,7 @@ final class Document {
 
     /// Stops file presentation and security-scoped access (tab closed).
     func close() {
-        indexTask?.cancel()
+        for t in indexTasks { t.cancel() }
         if presenting { NSFileCoordinator.removeFilePresenter(presenter) }
         presenting = false
         accessingURL?.stopAccessingSecurityScopedResource()
@@ -126,8 +127,7 @@ final class Document {
     /// Index in the background, then give every snapshot over the source its newline counts.
     private func startLineIndex(_ source: ByteSource, snapshot: PieceTree) {
         let start = Perf.now()
-        indexTask?.cancel()
-        indexTask = Task.detached(priority: .utility) { [weak self] in
+        indexTasks.append(Task.detached(priority: .utility) { [weak self] in
             let counts = await LineIndex.build(source)
             let indexed = snapshot.withNewlineCounts(counts)
             await MainActor.run {
@@ -138,18 +138,58 @@ final class Document {
                 self.onChange?()
                 self.onStateChange?()
             }
-        }
+        })
     }
 
     /// Re-reads the file (external change, or reopen with another encoding). One undo step.
     func reload(encoding forced: TextEncoding? = nil) throws {
         guard let url else { return }
         let loaded = try Document.load(url, encoding: forced)
-        buffer.replaceAll(with: loaded.text.tree, name: forced == nil ? "Reload" : "Reopen with Encoding")
+        let after = FileFormat(encoding: loaded.text.encoding, lineEndings: loaded.text.lineEndings,
+                               isReadOnly: loaded.text.hasNUL)
+        buffer.replaceAll(with: loaded.text.tree, name: forced == nil ? "Reload" : "Reopen with Encoding",
+                          stateBefore: fileFormat, stateAfter: after)
         buffer.markSaved()
         apply(loaded)
         onChange?()
         onStateChange?()
+    }
+
+    /// What a reload changes besides the text, kept in its undo step: undoing a Reopen with Encoding must not
+    /// leave the old text paired with the new encoding.
+    private struct FileFormat: Sendable {
+        let encoding: EncodingInfo
+        let lineEndings: LineEndingStats
+        let isReadOnly: Bool
+    }
+
+    private var fileFormat: FileFormat {
+        FileFormat(encoding: encoding, lineEndings: lineEndings, isReadOnly: isReadOnly)
+    }
+
+    private func restore(_ state: (any Sendable)?) {
+        guard let f = state as? FileFormat else { return }
+        encoding = f.encoding
+        lineEndings = f.lineEndings
+        isReadOnly = f.isReadOnly
+        onStateChange?()
+    }
+
+    /// Undo and redo through the document, so a reload step also restores the encoding and line endings.
+    @discardableResult
+    func undo() -> Bool {
+        let step = buffer.undoStack.last
+        guard buffer.undo() else { return false }
+        restore(step?.stateBefore)
+        return true
+    }
+
+    @discardableResult
+    func redo() -> Bool {
+        let step = buffer.redoStack.last
+        guard buffer.redo() else { return false }
+        restore(step?.stateAfter)
+        return true
     }
 
     // MARK: Saving

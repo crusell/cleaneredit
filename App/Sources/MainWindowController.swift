@@ -122,15 +122,15 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         return tabs.firstIndex { $0.url.map { $0.resolvingSymlinksInPath().standardizedFileURL.path == path } ?? false }
     }
 
-    /// Adds `tab` after the active one. An untouched empty Untitled tab is replaced, as in TextEdit.
-    func add(_ tab: Tab, activate: Bool) {
+    /// Adds `tab` at `index`, or after the active one. An untouched empty Untitled tab is replaced, as in TextEdit.
+    func add(_ tab: Tab, activate: Bool, at index: Int? = nil) {
         if tabs.count == 1, let only = tabs.first, let d = only.document, d.url == nil, !d.isDirty, d.tree.byteCount == 0,
            tab.url != nil {
             only.close()
             tabs.removeAll()
             activeIndex = nil
         }
-        let at = activeIndex.map { $0 + 1 } ?? tabs.count
+        let at = index.map { min(max(0, $0), tabs.count) } ?? activeIndex.map { $0 + 1 } ?? tabs.count
         tabs.insert(tab, at: at)
         if let a = activeIndex, a >= at { activeIndex = a + 1 }
         if let d = tab.document { prepare(d, tab) }
@@ -182,6 +182,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     func closeTab(at i: Int) -> Bool {
         guard tabs.indices.contains(i) else { return false }
         let tab = tabs[i]
+        // confirmDiscard activates a dirty background tab; closing it returns to the tab that was active.
+        let previous = activeTab
         guard confirmDiscard(tab) else { return false }
         tab.close()
         tabs.remove(at: i)
@@ -192,7 +194,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             return true
         }
         if let a = activeIndex {
-            if a == i { activeIndex = nil; activate(min(i, tabs.count - 1)) }
+            if a == i {
+                activeIndex = nil
+                let back = previous.flatMap { p in p === tab ? nil : tabs.firstIndex { $0 === p } }
+                activate(back ?? min(i, tabs.count - 1))
+            }
             else if a > i { activeIndex = a - 1 }
         }
         refresh()

@@ -294,13 +294,13 @@ extension EditorView: @MainActor NSTextInputClient {
     // MARK: Undo and clipboard
 
     @objc func undo(_ sender: Any?) {
-        guard canEdit(), buffer.undo() else { return }
+        guard canEdit(), document.undo() else { return }
         markedBytes = nil
         textChanged()
     }
 
     @objc func redo(_ sender: Any?) {
-        guard canEdit(), buffer.redo() else { return }
+        guard canEdit(), document.redo() else { return }
         markedBytes = nil
         textChanged()
     }

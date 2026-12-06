@@ -41,7 +41,8 @@ public enum DocumentIO {
             info = EncodingInfo(forced, bom: !bom.isEmpty && all.count >= bom.count && Array(all.prefix(bom.count)) == bom)
         }
         let bomLength = info.hasBOM ? info.encoding.bom.count : 0
-        let hasNUL = info.encoding.isUTF16 ? false : detected.hasNUL
+        // Detection returns early for UTF-16 without counting NULs; a forced single-byte or UTF-8 reopen still checks.
+        let hasNUL = info.encoding.isUTF16 ? false : detected.info.encoding.isUTF16 ? sample.contains(0) : detected.hasNUL
 
         var tree: PieceTree
         var pending: ByteSource?
@@ -61,6 +62,7 @@ public enum DocumentIO {
                 let dst = scratchDirectory! + "/" + randomName() + ".utf8"
                 let fd = open(dst, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o600)
                 guard fd >= 0 else { throw .system(.current) }
+                var fdOpen = true
                 do {
                     var out: [UInt8] = []
                     var off = 0
@@ -74,12 +76,13 @@ public enum DocumentIO {
                     out.removeAll(keepingCapacity: true)
                     do { try decoder.finish(into: &out) } catch { throw DocumentIOError.undecodable(info.encoding) }
                     try writeAll(fd, out)
+                    fdOpen = false
                     close(fd)
                     let utf8 = try ByteSource(path: dst)
                     (tree, pending) = makeTree(utf8)
                     transcoded = dst
                 } catch {
-                    close(fd)
+                    if fdOpen { close(fd) }
                     unlink(dst)
                     if let e = error as? DocumentIOError { throw e }
                     throw .system(error as? SystemError ?? SystemError(code: EIO))

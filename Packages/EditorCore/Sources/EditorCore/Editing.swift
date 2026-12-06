@@ -26,6 +26,9 @@ public struct UndoStep: Sendable {
     public var selectionBefore: Selection
     public var selectionAfter: Selection
     public let name: String
+    /// Owner state to restore with the text (a reload's encoding and line endings); opaque to the buffer.
+    public var stateBefore: (any Sendable)? = nil
+    public var stateAfter: (any Sendable)? = nil
 }
 
 /// Document text plus a single selection (multiple cursors are Phase 4), undo/redo and the saved snapshot.
@@ -84,13 +87,15 @@ public final class EditBuffer {
             undoStack.append(UndoStep(before: before, after: tree, selectionBefore: selBefore, selectionAfter: sel, name: label))
         }
         // A new line ends a typing run, so undo takes back a line at a time.
-        group = kind == .other || (kind == .typing && b.contains(10)) ? nil : (kind, sel.head)
+        group = kind == .other || (kind == .typing && (b.contains(10) || b.contains(13))) ? nil : (kind, sel.head)
     }
 
     public func insert(_ text: String) { replace(with: Array(text.utf8), kind: .typing) }
 
     /// Replaces the whole text with `newTree` as one undo step (reload from disk). Not a coalescing edit.
-    public func replaceAll(with newTree: PieceTree, name: String) {
+    /// `stateBefore`/`stateAfter` are stored in the step for the owner to restore on undo and redo.
+    public func replaceAll(with newTree: PieceTree, name: String,
+                           stateBefore: (any Sendable)? = nil, stateAfter: (any Sendable)? = nil) {
         let before = tree, selBefore = sel
         tree = newTree
         let n = newTree.byteCount
@@ -98,7 +103,8 @@ public final class EditBuffer {
         version += 1
         redoStack.removeAll()
         group = nil
-        undoStack.append(UndoStep(before: before, after: tree, selectionBefore: selBefore, selectionAfter: sel, name: name))
+        undoStack.append(UndoStep(before: before, after: tree, selectionBefore: selBefore, selectionAfter: sel, name: name,
+                                  stateBefore: stateBefore, stateAfter: stateAfter))
     }
 
     @discardableResult

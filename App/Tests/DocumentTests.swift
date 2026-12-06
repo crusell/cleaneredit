@@ -124,8 +124,11 @@ final class DocumentTests: XCTestCase {
         XCTAssertEqual(doc.encoding.encoding, .isoLatin1)
         XCTAssertEqual(doc.tree.copyBytes(0..<doc.tree.byteCount), [0xC2, 0x93, 0x78, 0xC2, 0x94])
         XCTAssertFalse(doc.isDirty)
-        doc.buffer.undo()
+        doc.undo()
         XCTAssertEqual(text(doc), "“x”")
+        XCTAssertEqual(doc.encoding.encoding, .windows1252)      // undo restores the encoding with the text
+        doc.redo()
+        XCTAssertEqual(doc.encoding.encoding, .isoLatin1)
         doc.close()
     }
 

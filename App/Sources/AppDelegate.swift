@@ -86,11 +86,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func open(_ urls: [URL]) {
         guard let wc = ensureWindow(), !urls.isEmpty else { return }
         var last: Int?
+        var insertAt: Int?          // keep the order of `urls`; each new tab goes after the previous one
         for url in urls {
             NSDocumentController.shared.noteNewRecentDocumentURL(url)
             if let i = wc.index(of: url) { last = i; continue }
-            wc.add(Tab(url: url), activate: false)
+            wc.add(Tab(url: url), activate: false, at: insertAt)
             last = wc.index(of: url)
+            insertAt = last.map { $0 + 1 }
         }
         if let last { wc.activate(last) }
         wc.window?.makeKeyAndOrderFront(nil)

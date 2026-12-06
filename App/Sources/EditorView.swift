@@ -370,11 +370,14 @@ final class EditorView: NSView {
     /// no more than their visible part.
     private func appendMatchQuads(_ find: LiteralSearch, color: UInt32, into quads: inout [Quad]) {
         let n = find.needle.count
+        var drawnEnd = Int.min      // a match straddling two segments is found from both; draw it once
         for r in rows {
             for seg in r.segments {
                 let lo = max(r.lineStart, seg.range.lowerBound - n + 1), hi = min(tree.byteCount, seg.range.upperBound + n - 1)
-                for m in find.matches(in: tree, range: lo..<hi, limit: 1000) where m.lowerBound < seg.range.upperBound {
+                for m in find.matches(in: tree, range: lo..<hi, limit: 1000)
+                where m.lowerBound < seg.range.upperBound && m.lowerBound >= drawnEnd {
                     appendRangeQuads(m, color: color, underline: false, into: &quads)
+                    drawnEnd = m.upperBound
                 }
             }
         }

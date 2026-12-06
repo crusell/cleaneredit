@@ -27,10 +27,7 @@ final class FindBar: NSView, NSSearchFieldDelegate {
         addSubview(background)
 
         field.placeholderString = "Find"
-        field.delegate = self
-        field.sendsSearchStringImmediately = true
-        field.target = self
-        field.action = #selector(fieldChanged(_:))
+        field.delegate = self       // controlTextDidChange runs the search; no action too, or each keystroke searches twice
         (field.cell as? NSSearchFieldCell)?.cancelButtonCell?.target = self
         (field.cell as? NSSearchFieldCell)?.cancelButtonCell?.action = #selector(clearField(_:))
 
