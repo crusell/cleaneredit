@@ -32,6 +32,8 @@ final class Tab {
         let length: Int
         /// Buffer version it holds; a newer version needs a new snapshot.
         let version: Int
+        /// Session generation that captured it (0: restored), to match a commit to the tab's pending capture.
+        var capture: UInt64 = 0
     }
 
     init(document: Document) {
@@ -97,7 +99,9 @@ final class Tab {
     /// Closes the document and retires the session's large-tier copies of its buffers.
     func close() {
         document?.close()
-        let names = [sessionAdd?.name, sessionOriginal?.name].compactMap { $0 }
+        // Never loaded: its journal's original and add buffer are owned by no document.
+        let journal = document == nil ? record?.journal : nil
+        let names = [sessionAdd?.name, sessionOriginal?.name, journal?.original, journal?.add].compactMap { $0 }
         if !names.isEmpty, let dir = Document.buffersDirectory() {
             for name in names { ContainerFiles.retire(dir.appendingPathComponent(name).path) }
         }
@@ -370,7 +374,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
 
     private func fileText(_ doc: Document) -> String {
         var parts: [String] = []
-        if let p = doc.loadProgress { parts.append("Converting from \(doc.encoding.displayName)… \(Int(p * 100))%") }
+        // The encoding being converted from is not known yet (`doc.encoding` is the previous or default one).
+        if let p = doc.loadProgress { parts.append("Converting… \(Int(p * 100))%") }
         if let p = doc.saveProgress { parts.append("Saving… \(Int(p * 100))%") }
         if doc.isSourceDamaged { parts.append("File truncated by another app — can’t save") }
         if doc.isReadOnly { parts.append("Read-only") }
@@ -436,10 +441,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             target = url
         }
         if background, doc.isLarge {
+            let version = doc.buffer.version
             doc.saveInBackground(to: target) { [weak self, weak tab] error in
                 guard let self else { return }
                 if let e = error as? DocumentError, e.unrepresentableOffset != nil, let tab, let doc = tab.document {
-                    if self.offerUTF8(e, doc, tab) { self.saveAsUTF8InBackground(tab, to: target) }
+                    // The offset is in the text that was saved; select it only if the text is still that.
+                    if self.offerUTF8(e, doc, tab, select: doc.buffer.version == version) {
+                        self.saveAsUTF8InBackground(tab, to: target)
+                    }
                 } else if let error {
                     self.presentError(error)
                 }
@@ -468,13 +477,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     }
 
     /// The text has a character the encoding cannot hold: select it and offer UTF-8. True to save as UTF-8.
-    private func offerUTF8(_ e: DocumentError, _ doc: Document, _ tab: Tab) -> Bool {
+    private func offerUTF8(_ e: DocumentError, _ doc: Document, _ tab: Tab, select: Bool = true) -> Bool {
         let alert = NSAlert()
         alert.messageText = e.message
         alert.informativeText = "Save it as UTF-8 instead? The first character that does not fit is selected."
         alert.addButton(withTitle: "Save as UTF-8")
         alert.addButton(withTitle: "Cancel")
-        if let o = e.unrepresentableOffset, tab === activeTab {
+        if select, let o = e.unrepresentableOffset, tab === activeTab {
             doc.buffer.selection = Selection(anchor: o, head: doc.buffer.nextCaret(after: o))
             editorView.selectionChanged()
         }
@@ -616,7 +625,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             return tabs.count > 1
         case #selector(reopenWithEncoding(_:)):
             item.state = activeDocument?.encoding.encoding == TextEncoding.allCases[item.tag] ? .on : .off
-            return activeDocument?.url != nil
+            return activeDocument.map { $0.url != nil && !$0.isSaving } ?? false
         default:
             return true
         }

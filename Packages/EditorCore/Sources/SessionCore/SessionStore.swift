@@ -145,8 +145,9 @@ public final class SessionStore: @unchecked Sendable {
             chosen = b
             fromBackup = true
         }
-        let keep = chosen?.1.snapshotNames ?? []
-        let superseded = fromBackup ? [] : (backup?.1.snapshotNames ?? []).subtracting(keep)
+        // Every referenced file: a journal's original can be a `.txt` snapshot (a restored small buffer grown large).
+        let keep = chosen?.1.referencedFiles ?? []
+        let superseded = fromBackup ? [] : (backup?.1.referencedFiles ?? []).subtracting(keep)
         // Large-tier files: no document is open yet, so whatever neither generation references is left over.
         let keepLarge = (chosen?.1.referencedFiles ?? []).union(backup?.1.referencedFiles ?? [])
         for name in largeTierFiles() where !keepLarge.contains(name) {

@@ -66,6 +66,8 @@ final class Document {
     /// One per source: a reload starts a new index, and the old one still fills in the undo snapshots over its source.
     private var indexTasks: [Task<Void, Never>] = []
     private var loadTask: Task<Void, Never>?
+    /// Closed (tab gone): a background save that finishes afterwards changes nothing here.
+    private var isClosed = false
     private var presenting = false
     /// Container files this document created or adopted (clones, transcoded text, add buffers). Retired when no
     /// longer the current ones (after a reload or a save) and when the document closes; see `ContainerFiles`.
@@ -208,6 +210,7 @@ final class Document {
     /// Stops background work, file presentation and security-scoped access, and retires the container files
     /// (tab closed).
     func close() {
+        isClosed = true
         for t in indexTasks { t.cancel() }
         loadTask?.cancel()
         progressTimer?.invalidate()
@@ -314,7 +317,11 @@ final class Document {
             let indexed = snapshot.withNewlineCounts(counts)
             await MainActor.run {
                 guard let self, !Task.isCancelled else { return }
+                // A background save's snapshot that is still the current text gets the counts too, so the save
+                // can mark the (now recounted) current tree saved.
+                let savingIsCurrent = self.savingTree.map { self.buffer.tree.isIdentical(to: $0) } ?? false
                 self.buffer.applyNewlineCounts(counts, source: source, known: (snapshot, indexed))
+                if savingIsCurrent { self.savingTree = self.buffer.tree }
                 self.lineIndexMs = Perf.ms(Perf.now() - start)
                 malloc_zone_pressure_relief(nil, 0)   // return the index workers' buffers
                 self.onChange?()
@@ -345,7 +352,11 @@ final class Document {
                                   progress: { fraction.set($0); return !Task.isCancelled })
             }
             await MainActor.run {
-                guard let self, !Task.isCancelled else { return }
+                guard let self, !Task.isCancelled else {
+                    // Superseded or closed after the transcode finished: nothing owns its file.
+                    if case .success(let loaded) = result, let t = loaded.text.transcodedPath { unlink(t) }
+                    return
+                }
                 self.finishBackgroundLoad(result, encoding: forced, reload: reload)
             }
         }
@@ -390,6 +401,8 @@ final class Document {
     /// runs in the background.
     func reload(encoding forced: TextEncoding? = nil) throws {
         guard let url else { return }
+        // The save would then mark the reloaded text saved and set its own encoding.
+        if isSaving { throw DocumentError(message: "“\(displayName)” is being saved.", detail: "Try again when it is done.") }
         let prepared = Document.prepare(url)
         if DocumentIO.needsLongTranscode(path: prepared.mapPath, encoding: forced) {
             startBackgroundLoad(prepared, encoding: forced, reload: true)
@@ -458,6 +471,8 @@ final class Document {
 
     var isSaving: Bool { saveProgress != nil }
     private var saveTimer: Timer?
+    /// The text a background save is writing, kept in step with the line index (`startLineIndex`).
+    private var savingTree: PieceTree?
 
     /// Saves to `target` (default: the document's URL) in the document's encoding, on the calling (main) thread.
     /// Existing files are replaced atomically: the new bytes go to the item-replacement directory, are fsynced,
@@ -467,7 +482,7 @@ final class Document {
         guard let job = try beginSave(to: target, encoding: newEncoding) else { return }
         var failure: Error?
         do { try Document.write(job, progress: nil) } catch { failure = error }
-        try endSave(job, error: failure)
+        try endSave(job, snapshot: job.snapshot, error: failure)
     }
 
     /// Like `save`, with the write streamed on a background thread and progress in `saveProgress` (large
@@ -483,6 +498,7 @@ final class Document {
             return completion(error)
         }
         saveProgress = 0
+        savingTree = job.snapshot
         saveCompletion = completion
         onStateChange?()
         let fraction = SharedFraction()
@@ -498,7 +514,11 @@ final class Document {
             var failure: Error?
             do { try Document.write(job, progress: { fraction.set($0) }) } catch { failure = error }
             let error = failure
-            await MainActor.run { self?.finishBackgroundSave(job, error: error) }
+            await MainActor.run {
+                if let self { self.finishBackgroundSave(job, error: error) } else if job.accessedDest {
+                    job.dest.stopAccessingSecurityScopedResource()
+                }
+            }
         }
     }
 
@@ -508,9 +528,16 @@ final class Document {
         saveTimer?.invalidate()
         saveTimer = nil
         saveProgress = nil
+        let snapshot = savingTree ?? job.snapshot
+        savingTree = nil
         let completion = saveCompletion
         saveCompletion = nil
-        do { try endSave(job, error: error) } catch {
+        if isClosed {
+            if job.accessedDest { job.dest.stopAccessingSecurityScopedResource() }
+            completion?(error)
+            return
+        }
+        do { try endSave(job, snapshot: snapshot, error: error) } catch {
             onStateChange?()
             completion?(error)
             return
@@ -559,7 +586,8 @@ final class Document {
         if let e = writeError ?? coordinationError { throw DocumentError(e, url: job.dest) }
     }
 
-    private func endSave(_ job: SaveJob, error: Error?) throws {
+    /// `snapshot` is the text written: `job.snapshot`, or the same text with newline counts filled in since.
+    private func endSave(_ job: SaveJob, snapshot: PieceTree, error: Error?) throws {
         let dest = job.dest
         if let error {
             if job.accessedDest { dest.stopAccessingSecurityScopedResource() }
@@ -577,8 +605,8 @@ final class Document {
         baseFingerprint = FileFingerprint(path: job.writeURL.path)
         isMissingOnDisk = false
         hasExternalConflict = false
-        buffer.markSaved(job.snapshot)
-        rebaseOnSavedFile(job)
+        buffer.markSaved(snapshot)
+        rebaseOnSavedFile(job, snapshot: snapshot)
         NSDocumentController.shared.noteNewRecentDocumentURL(dest)
         onStateChange?()
     }
@@ -587,8 +615,7 @@ final class Document {
     /// clone, so the session journal and later reads no longer depend on the old clone and the add buffer
     /// (`EditBuffer.rebase` keeps undo intact). Only when the file's bytes are exactly the text (UTF-8, no BOM),
     /// the text did not change during the save, and its newline counts are known (they carry over, no rescan).
-    private func rebaseOnSavedFile(_ job: SaveJob) {
-        let snapshot = job.snapshot
+    private func rebaseOnSavedFile(_ job: SaveJob, snapshot: PieceTree) {
         guard isLarge, job.encoding == .utf8, buffer.tree.isIdentical(to: snapshot), !Document.cloningDisabled,
               let counts = LineIndex.chunkCounts(sameTextAs: snapshot), let dir = Document.buffersDirectory() else { return }
         let dst = dir.appendingPathComponent(UUID().uuidString + ".orig").path

@@ -134,13 +134,13 @@ final class SessionController {
                             var ref: Tab.SnapshotRef
                             if let plan = journalPlan(tab, tree, generation: gen) {
                                 ref = Tab.SnapshotRef(name: nil, journal: plan.record, length: tree.byteCount,
-                                                      version: doc.buffer.version)
+                                                      version: doc.buffer.version, capture: gen)
                                 writes.append(Write(index: manifest.tabs.count, tab: tab.id, tree: tree, journal: plan,
                                                     fallbackName: SessionStore.snapshotName(tab: tab.id, revision: gen)))
                                 r.journal = plan.record
                             } else {
                                 ref = Tab.SnapshotRef(name: SessionStore.snapshotName(tab: tab.id, revision: gen), journal: nil,
-                                                      length: tree.byteCount, version: doc.buffer.version)
+                                                      length: tree.byteCount, version: doc.buffer.version, capture: gen)
                                 writes.append(Write(index: manifest.tabs.count, tab: tab.id, tree: tree, journal: nil,
                                                     fallbackName: ref.name!))
                                 r.snapshot = ref.name
@@ -189,7 +189,7 @@ final class SessionController {
                         if let k = snapshots.firstIndex(where: { $0.tab == w.tab }) {
                             let old = snapshots[k].ref
                             snapshots[k].ref = Tab.SnapshotRef(name: w.fallbackName, journal: nil, length: old.length,
-                                                               version: old.version)
+                                                               version: old.version, capture: old.capture)
                         }
                     }
                 }
@@ -312,7 +312,9 @@ final class SessionController {
         }
         for s in snapshots {
             // Only the tab's latest capture counts (a newer one may be in flight, or the buffer became clean).
-            guard let t = tab(s.tab), t.pendingSnapshot?.name == s.ref.name else { continue }
+            // Matched by capture generation: journals have no snapshot name, and a journal written as full text
+            // changes its name.
+            guard let t = tab(s.tab), let p = t.pendingSnapshot, p.capture == s.ref.capture else { continue }
             t.snapshot = s.ref
             t.pendingSnapshot = nil
         }
