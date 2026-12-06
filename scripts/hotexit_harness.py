@@ -14,8 +14,14 @@ Pass conditions per run:
     followed by a 1 s pause, any tab switch (each + 0.5 s slack for writing);
   - the active tab likewise; every restored dirty file saves in place through its bookmark (no panel) and the bytes
     on disk decode to the restored text.
+
+--large FIXTURE (Phase 3): file 13 is an APFS clone of FIXTURE (the 1 GB log) named big.log. The app dirties it
+before "ready" and writes the session, so every kill leaves a dirty 1 GB buffer. Its state is a digest of its piece
+spans (see HotExitHarness.digest); additionally it must come back restored from the large-tier journal, dirty, and
+its saved file must have the SHA-256 the app reports for the restored text.
 """
 import argparse
+import hashlib
 import json
 import os
 import random
@@ -32,6 +38,24 @@ MAX_DELAY = 10.0
 EPS = 0.5
 FILES = 14
 EXTRA_ARGS = []   # --debounce-override sets ["--debounce", X]: a negative control that must fail
+LARGE = None      # path of the fixture cloned as big.log (--large)
+LARGE_THRESHOLD = 8 << 20
+
+
+def span_digest(size):
+    """HotExitHarness.digest of an unedited large file: one original span."""
+    rec = bytes([0]) + (0).to_bytes(8, "little") + size.to_bytes(8, "little")
+    return "p" + fnv(rec)
+
+
+def sha256_file(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        while True:
+            b = f.read(8 << 20)
+            if not b:
+                return h.hexdigest()
+            h.update(b)
 
 
 def fnv(data: bytes) -> str:
@@ -47,6 +71,11 @@ def make_files(directory, rng):
     os.makedirs(directory)
     out = []
     for k in range(FILES):
+        if LARGE and k == FILES - 1:
+            path = os.path.join(directory, "big.log")
+            subprocess.run(["cp", "-c", LARGE, path], check=True)       # APFS clone: instant, no space
+            out.append((os.path.realpath(path), "utf-8", None))
+            continue
         n = rng.randint(3, 1200)
         lines = []
         for i in range(n):
@@ -127,9 +156,15 @@ def check(drive, verify, files, kill_t, errors):
 
     by_path = {p: (enc, data) for p, enc, data in files}
     initial = []
-    for t in layout:
+    big = None
+    for i, t in enumerate(layout):
         data = by_path[t["path"]][1] if t["kind"] == "file" else b""
-        initial.append({"h": fnv(data), "n": len(data), "sel": [0, 0], "sc": [0, 0.0, 0.0]})
+        if data is None:
+            big = i
+            size = os.path.getsize(t["path"])
+            initial.append({"h": span_digest(size), "n": size, "sel": [0, 0], "sc": [0, 0.0, 0.0]})
+        else:
+            initial.append({"h": fnv(data), "n": len(data), "sel": [0, 0], "sc": [0, 0.0, 0.0]})
     timeline = [[(ready_t, initial[i])] for i in range(len(layout))]
     actives = [(ready_t, ready["active"])]
     for e in states:
@@ -170,6 +205,8 @@ def check(drive, verify, files, kill_t, errors):
             errors.append(f"tab {i}: changed text restored as clean")
         if r["conflict"] or r["missing"]:
             errors.append(f"tab {i}: conflict={r['conflict']} missing={r['missing']}")
+        if i == big and not (r["dirty"] and r.get("journal")):
+            errors.append(f"tab {i}: 1 GB buffer restored dirty={r['dirty']} journal={r.get('journal')}")
         # First logged event of this tab after the restored state = first lost edit.
         idx = max(k for k, (tt, v) in enumerate(timeline[i]) if tt <= kill_t and same_state(v, r))
         if idx + 1 < len(timeline[i]):
@@ -184,6 +221,10 @@ def check(drive, verify, files, kill_t, errors):
             errors.append(f"tab {i}: save failed: {e.get('error')}")
             continue
         enc = by_path[layout[i]["path"]][0]
+        if i == big:
+            if sha256_file(layout[i]["path"]) != tabs[i].get("sha"):
+                errors.append(f"tab {i}: saved 1 GB file does not match the restored text")
+            continue
         with open(layout[i]["path"], "rb") as f:
             raw = f.read()
         if fnv(raw.decode(enc).encode()) != tabs[i]["h"]:
@@ -198,7 +239,7 @@ def run_once(seed, app, binary, fixtures, log):
     files = make_files(os.path.join(fixtures, "hotexit"), rng)
     errors = []
     proc = subprocess.Popen([binary, "--hotexit-drive", "--session-name", "harness", "--session-reset",
-                             "--seed", str(seed), "--files", str(FILES)] + EXTRA_ARGS,
+                             "--seed", str(seed), "--files", str(FILES)] + EXTRA_ARGS + (["--large"] if LARGE else []),
                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
     reader = Reader(proc.stdout)
     reader.start()
@@ -211,8 +252,10 @@ def run_once(seed, app, binary, fixtures, log):
         ready = reader.wait_for("ready", 30)
         if ready is None:
             errors.append("drive: not ready")
+        elif LARGE and reader.wait_for("bigReady", 60) is None:
+            errors.append("drive: 1 GB buffer not ready")
         else:
-            time.sleep(rng.uniform(0.2, 16.0 if launched["continuous"] else 12.0))
+            time.sleep(rng.uniform(1.0 if LARGE else 0.2, 16.0 if launched["continuous"] else 12.0))
             kill_t = time.time()
     if proc.poll() is None:
         if kill_t is None:
@@ -227,7 +270,7 @@ def run_once(seed, app, binary, fixtures, log):
     lost = None
     if not errors:
         v = subprocess.run([binary, "--hotexit-verify", "--session-name", "harness"],
-                           capture_output=True, text=True, timeout=120)
+                           capture_output=True, text=True, timeout=300)
         verify = []
         for line in v.stdout.splitlines():
             try:
@@ -236,6 +279,11 @@ def run_once(seed, app, binary, fixtures, log):
                 pass
         restored = next((e for e in verify if e["event"] == "restored"), {})
         result["orphans"] = restored.get("orphans")
+        for e in verify:
+            if e["event"] == "tab" and "journal" in e:
+                result["bigRestoreLoadMs"] = e.get("loadMs")
+            if e["event"] == "saved" and e.get("bytes", 0) >= LARGE_THRESHOLD:
+                result["bigSaveMs"] = e.get("ms")
         lost = check(drive, verify, files, kill_t, errors)
     result["lostSeconds"] = lost
     result["errors"] = errors
@@ -260,15 +308,21 @@ def main():
     ap.add_argument("--fixtures", required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--debounce-override", type=float)
+    ap.add_argument("--large")
     a = ap.parse_args()
     if a.debounce_override:
         EXTRA_ARGS.extend(["--debounce", str(a.debounce_override)])
+    if a.large:
+        global LARGE
+        LARGE = os.path.realpath(a.large)
     binary = os.path.join(a.app, "Contents/MacOS/CleanerEdit")
     failures, lost, main_ms, write_ms = 0, [], [], []
+    all_results = []
     with open(a.out, "w") as log:
         for k in range(a.runs):
             seed = a.first_seed + k
             r = run_once(seed, a.app, binary, a.fixtures, log)
+            all_results.append(r)
             if not r["ok"]:
                 failures += 1
             if r["lostSeconds"] is not None:
@@ -279,7 +333,12 @@ def main():
             status = "ok" if r["ok"] else "FAIL " + "; ".join(r["errors"][:3])
             lost_s = "-" if r["lostSeconds"] is None else f"{r['lostSeconds']:.2f}s"
             print(f"run {k + 1}/{a.runs} seed {seed}: {status} (steps {r['steps']}, lost {lost_s})", flush=True)
-    summary = {"runs": a.runs, "failures": failures,
+    big = {}
+    for key in ("bigRestoreLoadMs", "bigSaveMs"):
+        vals = [r[key] for r in all_results if r.get(key) is not None]
+        if vals:
+            big[key] = {"p50": pct(vals, 50), "max": max(vals)}
+    summary = {"runs": a.runs, "failures": failures, "large": bool(LARGE), **big,
                "lostSecondsMax": max(lost) if lost else 0, "lostSecondsMedian": statistics.median(lost) if lost else 0,
                "runsWithLoss": len(lost),
                "captureMainMs": {"p50": pct(main_ms, 50), "p99": pct(main_ms, 99), "max": max(main_ms) if main_ms else None},

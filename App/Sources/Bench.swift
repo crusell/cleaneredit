@@ -86,9 +86,25 @@ final class Bench {
 
     private func measure(_ doc: Document, _ view: EditorView, firstPaintMs: Double) {
         opened.append(doc)
-        var fields: [String: Any] = ["file": doc.displayName, "bytes": doc.tree.byteCount, "firstPaintMs": firstPaintMs,
-                                     "cloned": doc.clonePath != nil, "pieces": doc.tree.pieceCount,
-                                     "documentOpenMs": doc.openMs, "firstFrameCPUMs": view.lastFrameCPUms]
+        var fields: [String: Any] = ["file": doc.displayName, "firstPaintMs": firstPaintMs,
+                                     "cloned": doc.clonePath != nil, "documentOpenMs": doc.openMs,
+                                     "firstFrameCPUMs": view.lastFrameCPUms]
+        // A large non-UTF-8 file transcodes in the background first (PLAN 3.9); the first paint is its empty tab.
+        let t0 = Perf.now()
+        waitFor({ doc.loadProgress == nil }, deadline: Perf.now() + 120) {
+            if doc.transcodedPath != nil {
+                fields["transcodeMs"] = Perf.ms(Perf.now() - t0)
+                fields["encoding"] = doc.encoding.displayName
+                view.renderFrame()
+            }
+            fields["bytes"] = doc.tree.byteCount
+            fields["pieces"] = doc.tree.pieceCount
+            self.measureLoaded(doc, view, fields)
+        }
+    }
+
+    private func measureLoaded(_ doc: Document, _ view: EditorView, _ initial: [String: Any]) {
+        var fields = initial
         waitForIndex(doc, deadline: Perf.now() + 30) {
             fields["lineIndexMs"] = doc.lineIndexMs ?? 0
             fields["lines"] = doc.tree.newlinesKnown ? doc.tree.newlineCount + 1 : -1
@@ -104,6 +120,8 @@ final class Bench {
                     fields["gpuFrameMs"] = Bench.stats(gpu.values)
                     fields["shapedLinesLastFrame"] = view.shaper.shapedThisFrame
                     self.jumps(view, into: &fields)
+                    self.search(doc, into: &fields)
+                    self.saveStream(doc, into: &fields)
                     self.typing(doc, view, into: &fields)
                     fields["footprintImmediateMB"] = Bench.mb(MemoryStats.physFootprint())
                     DispatchQueue.main.asyncAfter(deadline: .now() + Bench.settle) {
@@ -146,10 +164,45 @@ final class Bench {
         view.renderFrame()
     }
 
+    /// Literal search (PLAN 7): next match from the middle of the document (the "near the cursor" case), and the
+    /// count of all matches, each on the current snapshot as the find bar runs it (single-threaded today).
+    private func search(_ doc: Document, into fields: inout [String: Any]) {
+        let tree = doc.tree
+        let needle = doc.displayName.hasSuffix(".json") ? "日本語" : doc.displayName.hasSuffix(".js") ? "function" : "ERROR"
+        let search = LiteralSearch(needle)
+        var t0 = Perf.now()
+        let next = search.next(in: tree, from: tree.byteCount / 2, wrap: false)
+        fields["searchNextMs"] = Perf.ms(Perf.now() - t0)
+        fields["searchNextDistance"] = next.map { $0.lowerBound - tree.byteCount / 2 } ?? -1
+        t0 = Perf.now()
+        fields["searchCount"] = search.count(in: tree) ?? -1
+        fields["searchAllMs"] = Perf.ms(Perf.now() - t0)
+        fields["searchNeedle"] = needle
+    }
+
+    /// Streaming the text to a file the way a save does (PLAN 3.2), into the container rather than over the
+    /// fixture: encode in the document's encoding, write in ~1 MB batches, fsync.
+    private func saveStream(_ doc: Document, into fields: inout [String: Any]) {
+        guard let dir = Document.buffersDirectory() else { return }
+        let path = dir.appendingPathComponent("bench-save.tmp").path
+        let t0 = Perf.now()
+        do {
+            try DocumentIO.write(doc.tree, as: doc.encoding, toPath: path)
+            fields["saveStreamMs"] = Perf.ms(Perf.now() - t0)
+        } catch {
+            fields["saveStreamError"] = String(describing: error)
+        }
+        unlink(path)
+    }
+
     private func waitForIndex(_ doc: Document, deadline: CFTimeInterval, then: @escaping () -> Void) {
-        if doc.tree.newlinesKnown || Perf.now() > deadline { return then() }
+        waitFor({ doc.tree.newlinesKnown }, deadline: deadline, then: then)
+    }
+
+    private func waitFor(_ done: @escaping () -> Bool, deadline: CFTimeInterval, then: @escaping () -> Void) {
+        if done() || Perf.now() > deadline { return then() }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) { [weak self] in
-            self?.waitForIndex(doc, deadline: deadline, then: then)
+            self?.waitFor(done, deadline: deadline, then: then)
         }
     }
 

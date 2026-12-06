@@ -68,8 +68,13 @@ final class Tab {
     var isDirty: Bool { document?.isDirty ?? record?.isDirty ?? false }
     var isLoaded: Bool { document != nil }
 
+    /// Time the last `load()` took (restore from the session, or open), for measurements.
+    private(set) var loadMs: Double?
+
     func load() throws -> Document {
         if let document { return document }
+        let start = Perf.now()
+        defer { loadMs = Perf.ms(Perf.now() - start) }
         let d: Document
         if let r = record, let store {
             let (doc, bm) = try Document.restore(r, store: store)

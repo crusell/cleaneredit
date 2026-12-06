@@ -33,12 +33,15 @@ enum LaunchMode: Equatable {
     /// Hot-exit harness (scripts/hotexit-harness.sh): scripted editing until killed, then verification of the restore.
     case hotExitDrive
     case hotExitVerify
+    /// Truncation safety check (scripts/truncate-test.sh).
+    case truncateProbe
 
     static let current: LaunchMode = {
         let args = CommandLine.arguments
         if args.contains("--hotexit-drive") { return .hotExitDrive }
         if args.contains("--hotexit-verify") { return .hotExitVerify }
         if args.contains("--bench") { return .bench }
+        if args.contains("--truncate-probe") { return .truncateProbe }
         if args.contains("--spike-prepare") { return .spikePrepare }
         if args.contains("--spike-resolve") { return .spikeResolve }
         if args.contains("--spike-save") { return .spikeSave }

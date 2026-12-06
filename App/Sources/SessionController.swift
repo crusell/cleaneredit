@@ -226,16 +226,17 @@ final class SessionController {
     /// What a large-tier capture writes besides the piece list (PLAN 5 Two tiers).
     struct JournalPlan: @unchecked Sendable {
         var record: JournalRecord
-        /// The original is an in-memory source written once now.
+        /// The original is outside the container: written once now.
         var writeOriginal: ByteSource?
         /// File-backed add buffer: fsync it. Otherwise write its bytes `addRange` to `record.add`.
         var syncAdd: Bool
         var addRange: Range<Int>
     }
 
-    /// The journal for `tree`, if it is large and its original can be referenced from the container; nil means a
-    /// full-text snapshot (small buffers, and large files mapped in place because they could not be cloned).
-    /// Main thread; no I/O and no work proportional to the text.
+    /// The journal for `tree` if it is large; nil means a full-text snapshot (small buffers). An original outside
+    /// the container (a small file read into memory, or a large file mapped in place because it could not be
+    /// cloned) is written into it once, from the bytes the document sees. Main thread; no I/O, no work
+    /// proportional to the text.
     private func journalPlan(_ tab: Tab, _ tree: PieceTree, generation gen: UInt64) -> JournalPlan? {
         guard tree.byteCount >= ByteSource.smallFileLimit else { return nil }
         let buffers = store.buffers.standardizedFileURL.path
@@ -249,8 +250,7 @@ final class SessionController {
         var writeOriginal: ByteSource?
         if original.count == 0 {
             originalName = nil
-        } else if original.isMapped {
-            guard let name = inBuffers(original.path) else { return nil }     // the user's file, mapped in place
+        } else if let name = inBuffers(original.path) {                      // clone, transcoded copy, restored
             originalName = name
         } else if let s = tab.sessionOriginal, s.source === original {
             originalName = s.name

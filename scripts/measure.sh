@@ -1,5 +1,5 @@
 #!/bin/bash
-# Phase 0 measurements (PLAN 7) on the Release build, sandboxed: launches the app binary in --bench mode
+# PLAN 7 measurements on the Release build, sandboxed: launches the app binary in --bench mode
 # (results are JSON lines on stdout), then opens the fixtures through LaunchServices so the sandbox grants
 # access exactly as Finder "Open With" would. After all files are measured, `footprint` samples the process.
 # Usage: scripts/measure.sh [output.jsonl] [extra app flags, e.g. --frames 600]
@@ -13,12 +13,13 @@ scripts/gen-fixtures.sh
 mkdir -p "$(dirname "$OUT")"
 # Warm the page cache so numbers are "warm disk cache" as PLAN 7 specifies (the container clone still
 # starts cold: APFS clones have their own page cache).
-cat Fixtures/log-1g.log Fixtures/single-line-500m.json > /dev/null
+FILES=(log-1g.log single-line-500m.json text-2g.txt minified-100m.js utf16le-256m.txt)
+for f in "${FILES[@]}"; do cat "Fixtures/$f" > /dev/null; done
 "$APP/Contents/MacOS/CleanerEdit" --bench --bench-stay "$@" > "$OUT" 2> build/measure.stderr &
 PID=$!
 sleep 2
-open -a "$PWD/$APP" "$PWD/Fixtures/log-1g.log" "$PWD/Fixtures/single-line-500m.json"
-for _ in $(seq 1 240); do
+open -a "$PWD/$APP" "${FILES[@]/#/$PWD/Fixtures/}"
+for _ in $(seq 1 600); do
   grep -q '"allOpen"' "$OUT" && break
   sleep 0.5
 done

@@ -282,9 +282,25 @@ public final class SessionStore: @unchecked Sendable {
         guard fsync(fd) == 0 else { throw SessionStoreError.system(errno) }
     }
 
-    /// Writes an in-memory original (at most `ByteSource.smallFileLimit`) once, as `buffers/<name>`.
+    /// Copies an original that is not in the container (an in-memory small file, or a large file mapped in place)
+    /// to `buffers/<name>` once, streamed from the bytes the document sees (temp name, fsync, rename).
     public func writeOriginal(_ source: ByteSource, name: String) throws {
-        try Self.writeDurably(Data(source.bytes), to: buffers.appendingPathComponent(name), syncDirectory: false)
+        let dst = snapshotPath(name), tmp = dst + ".tmp"
+        let fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { throw SessionStoreError.system(errno) }
+        var failed: Int32 = 0
+        var done = 0
+        while failed == 0, done < source.count {
+            let n = write(fd, source.base! + done, min(1 << 20, source.count - done))
+            if n < 0 { if errno != EINTR { failed = errno } } else { done += n }
+        }
+        if failed == 0, fsync(fd) != 0 { failed = errno }
+        close(fd)
+        if failed == 0, rename(tmp, dst) != 0 { failed = errno }
+        if failed != 0 {
+            unlink(tmp)
+            throw SessionStoreError.system(failed)
+        }
     }
 
     /// Rebuilds a journaled buffer: maps the original and the add buffer (file-backed from now on, appending after

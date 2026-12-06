@@ -231,6 +231,30 @@ final class LargeFileTests: XCTestCase {
         XCTAssertEqual(Array(try Data(contentsOf: url)), all)
     }
 
+    func testUnclonedLargeFileIsCopiedIntoTheJournalOnce() throws {
+        Document.cloningDisabled = true
+        let (session, wc) = try makeSession()
+        let data = Self.lines()
+        let url = try file("other-volume.log", data)
+        wc.add(Tab(url: url), activate: true)
+        let doc = try XCTUnwrap(wc.activeDocument)
+        XCTAssertTrue(doc.isUncloned)
+        type(wc, "edit")
+        let j1 = try XCTUnwrap(try flush(session).tabs[0].journal)
+        let copy = try XCTUnwrap(j1.original)
+        XCTAssertEqual(Array(try Data(contentsOf: session.store.buffers.appendingPathComponent(copy))), data)
+        type(wc, "ed")
+        let j2 = try XCTUnwrap(try flush(session).tabs[0].journal)
+        XCTAssertEqual(j2.original, copy)                     // written once
+        // The original changes on disk after the copy: the restored buffer still has the text it had.
+        try Data("replaced".utf8).write(to: url)
+        let expected = bytes(doc)
+        let (_, wc2) = try relaunch()
+        let restored = try XCTUnwrap(wc2.activeDocument)
+        XCTAssertEqual(bytes(restored), expected)
+        XCTAssertTrue(restored.hasExternalConflict)
+    }
+
     // MARK: Background save and rebase (PLAN 3.2)
 
     func testBackgroundSaveRebasesOnACloneOfTheSavedFile() throws {

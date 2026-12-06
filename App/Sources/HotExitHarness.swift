@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 import EditorCore
 import SessionCore
 
@@ -10,6 +11,10 @@ import SessionCore
 /// script kills the process with SIGKILL.
 /// `--hotexit-verify`: a normal launch restores the session; the harness reports every tab's state, then saves
 /// every dirty file tab through its restored bookmark (no panel) and quits.
+/// `--large` (Phase 3): one of the files is a 1 GB clone of the log fixture (`big.log`). Before "ready" it is
+/// edited in the middle and the session is written, so every kill leaves a dirty 1 GB buffer; tab switches go to
+/// it half the time, and it sometimes gets 64 KB pastes. Large buffers are identified by a digest of their piece
+/// spans (plus the added bytes) instead of a hash of 1 GB of text; verify also reports its SHA-256.
 @MainActor
 final class HotExitHarness {
     private unowned let app: AppDelegate
@@ -19,6 +24,8 @@ final class HotExitHarness {
     /// One run in four types without pauses or tab switches, so the 10 s maximum delay is what bounds the loss.
     private let continuous: Bool
     private var ready = false
+    private let large = CommandLine.arguments.contains("--large")
+    private var bigIndex: Int? { app.mainWindow?.tabs.firstIndex { $0.url?.lastPathComponent == "big.log" } }
 
     init(app: AppDelegate) {
         self.app = app
@@ -56,6 +63,18 @@ final class HotExitHarness {
         }
         Report.emit("ready", ["tabs": layout, "active": wc.activeIndex ?? -1, "t": Date().timeIntervalSince1970])
         logState()
+        if large, let big = bigIndex {
+            // Dirty the 1 GB buffer and get it on disk before the kill window opens.
+            wc.activate(big)
+            if let doc = wc.activeDocument {
+                doc.buffer.setCaret(doc.tree.lineStart(containing: doc.tree.byteCount / 2) ?? 0)
+                wc.editorView.revealCaret()
+                wc.editorView.insertText("BIG EDIT ", replacementRange: NSRange(location: NSNotFound, length: 0))
+            }
+            logState()
+            app.session?.flush(wait: true)
+            Report.emit("bigReady", ["t": Date().timeIntervalSince1970])
+        }
         schedule(after: 0.05)
     }
 
@@ -74,7 +93,10 @@ final class HotExitHarness {
             return
         }
         if !continuous && r < 16 {
-            wc.activate(random(wc.tabs.count))
+            wc.activate(large && random(2) == 0 ? (bigIndex ?? 0) : random(wc.tabs.count))
+        } else if large && r < 19 && doc.tree.byteCount >= ByteSource.smallFileLimit {
+            let paste = String(repeating: "pasted line of 32 bytes ....\n", count: 2048)    // 64 KB
+            view.insertText(paste, replacementRange: NSRange(location: NSNotFound, length: 0))
         } else if r < 60 {
             let pool = doc.encoding.encoding == .utf8
                 ? ["a", "b", "c", " ", "x", "yz", "é", "日本", "😀", "hello ", "\t", "ß"]
@@ -112,11 +134,32 @@ final class HotExitHarness {
 
     static func state(_ doc: Document, _ v: EditorView.ViewState) -> [String: Any] {
         let tree = doc.tree
-        var h = FNV1a()
-        tree.forEachChunk(in: 0..<tree.byteCount) { h.add($0); return true }
         let sel = doc.buffer.selection
-        return ["h": String(h.value, radix: 16), "n": tree.byteCount, "sel": [sel.anchor, sel.head],
+        return ["h": digest(tree), "n": tree.byteCount, "sel": [sel.anchor, sel.head],
                 "sc": [v.anchor, Double(v.yOffset), Double(v.scrollX)]]
+    }
+
+    /// FNV-1a of the text; for large buffers (cloned original, so the original's bytes never change) FNV-1a of
+    /// the piece spans (source byte, offset and length as little-endian UInt64) and the added bytes, prefixed "p".
+    static func digest(_ tree: PieceTree) -> String {
+        var h = FNV1a()
+        guard tree.byteCount >= ByteSource.smallFileLimit else {
+            tree.forEachChunk(in: 0..<tree.byteCount) { h.add($0); return true }
+            return String(h.value, radix: 16)
+        }
+        for s in tree.spans() {
+            var rec: [UInt8] = [s.source.rawValue]
+            for v in [UInt64(s.offset), UInt64(s.length)] { for k in 0..<8 { rec.append(UInt8(truncatingIfNeeded: v >> (8 * k))) } }
+            h.add(rec)
+            if s.source == .add { tree.add.forEachRun(in: s.offset..<(s.offset + s.length)) { h.add($0) } }
+        }
+        return "p" + String(h.value, radix: 16)
+    }
+
+    static func sha256(_ tree: PieceTree) -> String {
+        var sha = SHA256()
+        tree.forEachChunk(in: 0..<tree.byteCount) { sha.update(bufferPointer: $0); return true }
+        return sha.finalize().map { String(format: "%02x", $0) }.joined()
     }
 
     // MARK: Verify
@@ -133,7 +176,9 @@ final class HotExitHarness {
         while i < wc.tabs.count {
             let tab = wc.tabs[i]
             let before = wc.tabs.count
+            let t0 = Perf.now()
             wc.activate(i)
+            let activateMs = Perf.ms(Perf.now() - t0)
             guard wc.tabs.count == before, let doc = tab.document else {
                 Report.emit("tab", ["i": i, "error": "failed to load"])
                 i += 1
@@ -147,6 +192,12 @@ final class HotExitHarness {
             fields["conflict"] = doc.hasExternalConflict
             fields["missing"] = doc.isMissingOnDisk
             fields["encoding"] = doc.encoding.displayName
+            if doc.tree.byteCount >= ByteSource.smallFileLimit {
+                fields["journal"] = doc.restoredFromJournal
+                fields["activateMs"] = activateMs
+                fields["loadMs"] = tab.loadMs ?? -1
+                fields["sha"] = Self.sha256(doc.tree)
+            }
             Report.emit("tab", fields)
             i += 1
         }
@@ -154,8 +205,9 @@ final class HotExitHarness {
         for (i, tab) in wc.tabs.enumerated() {
             guard let doc = tab.document, doc.url != nil, doc.isDirty else { continue }
             do {
+                let t0 = Perf.now()
                 try doc.save()
-                Report.emit("saved", ["i": i, "ok": true])
+                Report.emit("saved", ["i": i, "ok": true, "ms": Perf.ms(Perf.now() - t0), "bytes": doc.tree.byteCount])
             } catch {
                 Report.emit("saved", ["i": i, "ok": false, "error": "\(error.localizedDescription) \(String(describing: error))"])
             }
