@@ -157,7 +157,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             tabs.remove(at: i)
             if let a = activeIndex, a >= i { activeIndex = tabs.isEmpty ? nil : max(0, a - 1) }
             presentError(error)
-            if tabs.isEmpty { window?.close() } else if let a = activeIndex { activate(a) }
+            if tabs.isEmpty { window?.close() } else if activeIndex == nil { activate(min(i, tabs.count - 1)) } else { refresh() }
             return
         }
         if !wasLoaded { prepare(doc, tab) }
@@ -386,7 +386,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     @objc func findPrevious(_ sender: Any?) { find(forward: false) }
 
     @objc func useSelectionForFind(_ sender: Any?) {
-        guard let doc = activeDocument, !doc.buffer.selection.isEmpty else { return }
+        guard let doc = activeDocument, !doc.buffer.selection.isEmpty, doc.buffer.selection.range.count <= 4096 else { return }
         findBar.field.stringValue = String(decoding: doc.tree.copyBytes(doc.buffer.selection.range), as: UTF8.self)
         if isFindBarVisible { editorView.findHighlight = currentSearch; recount() }
     }
