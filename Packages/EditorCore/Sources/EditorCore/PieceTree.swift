@@ -289,7 +289,12 @@ public struct PieceTree: Sendable {
     public func inserting(_ bytes: UnsafeRawBufferPointer, at offset: Int) -> PieceTree {
         precondition(offset >= 0 && offset <= byteCount)
         guard bytes.count > 0 else { return self }
-        let new = add.append(bytes)
+        return inserting(pieces: add.append(bytes), at: offset)
+    }
+
+    /// Inserts pieces already in the add buffer (shared by several insertions of the same bytes).
+    func inserting(pieces new: [Piece], at offset: Int) -> PieceTree {
+        guard !new.isEmpty else { return self }
         var nodes = insert(root, at: offset, new)
         while nodes.count > 1 { nodes = Self.group(nodes) }
         return PieceTree(root: nodes[0], original: original, add: add, newlinesKnown: newlinesKnown)
@@ -524,5 +529,85 @@ extension PieceTree {
         } else {
             self = tree.withNewlineCounts(LineIndex.chunkCounts(original, range: 0..<LineIndex.chunkCount(original)))
         }
+    }
+}
+
+// MARK: Many edits at once (multiple cursors, replace all)
+
+extension PieceTree {
+    /// Above this many edits, `replacing(_:arena:slices:)` rebuilds the piece list in one pass instead of editing
+    /// the tree once per range (each path copy costs a leaf and its ancestors).
+    static let bulkEditThreshold = 16
+
+    /// Replaces each of `ranges` (sorted, non-overlapping) with the bytes `arena[slices[i]]`, as one new snapshot.
+    /// The arena is appended to the add buffer once, so replacements with the same text (typing at many cursors)
+    /// share bytes: each cursor's run stays one piece because the next keystroke's bytes follow it in the buffer.
+    public func replacing(_ ranges: [Range<Int>], arena: [UInt8], slices: [Range<Int>]) -> PieceTree {
+        precondition(ranges.count == slices.count)
+        guard !ranges.isEmpty else { return self }
+        let base = add.count
+        if !arena.isEmpty { _ = arena.withUnsafeBytes { add.append($0) } }
+        func pieces(_ s: Range<Int>, into out: inout [Piece]) {
+            var o = base + s.lowerBound
+            let end = base + s.upperBound
+            while o < end {
+                let boundary = min(o + Self.maxPieceLength, (o >> AddBuffer.chunkShift + 1) << AddBuffer.chunkShift)
+                let n = min(end, boundary) - o
+                Self.appendMerging(&out, Piece(source: .add, offset: o, length: n, newlines: countNewlines(add.pointer(at: o), n)))
+                o += n
+            }
+        }
+        if ranges.count <= Self.bulkEditThreshold {
+            var t = self
+            for i in ranges.indices.reversed() {
+                var new: [Piece] = []
+                pieces(slices[i], into: &new)
+                t = t.deleting(ranges[i]).inserting(pieces: new, at: ranges[i].lowerBound)
+            }
+            return t
+        }
+        var out: [Piece] = []
+        out.reserveCapacity(pieceCount + 2 * ranges.count)
+        var i = 0
+        var skipEnd = 0               // document bytes before this are deleted by an edit
+        var pos = 0
+        forEachPiece { p in
+            let s = pos, e = pos + p.length
+            pos = e
+            var c = max(s, skipEnd)
+            while c < e {
+                if i < ranges.count, ranges[i].lowerBound < e {
+                    let r = ranges[i]
+                    let lo = max(r.lowerBound, c)
+                    if lo > c { Self.appendMerging(&out, sub(p, s, c, lo)) }
+                    pieces(slices[i], into: &out)
+                    skipEnd = r.upperBound
+                    c = max(lo, r.upperBound)
+                    i += 1
+                } else {
+                    Self.appendMerging(&out, c == s ? p : sub(p, s, c, e))
+                    c = e
+                }
+            }
+        }
+        while i < ranges.count { pieces(slices[i], into: &out); i += 1 }    // insertions at the end
+        return PieceTree(root: Self.build(out), original: original, add: add, newlinesKnown: newlinesKnown)
+    }
+
+    /// The document bytes `[lo, hi)` of piece `p`, which starts at document offset `s`.
+    private func sub(_ p: Piece, _ s: Int, _ lo: Int, _ hi: Int) -> Piece {
+        let a = lo - s, b = hi - s
+        var nl = 0
+        if newlinesKnown || p.source == .add {
+            // Count the shorter side; the piece's total is known.
+            if b - a == p.length { nl = p.newlines }
+            else if b - a <= p.length / 2 { nl = countNewlines(pointer(p) + a, b - a) }
+            else { nl = p.newlines - countNewlines(pointer(p), a) - countNewlines(pointer(p) + b, p.length - b) }
+        }
+        return Piece(source: p.source, offset: p.offset + a, length: b - a, newlines: nl)
+    }
+
+    private static func appendMerging(_ out: inout [Piece], _ p: Piece) {
+        if let last = out.last, let m = merge(last, p) { out[out.count - 1] = m } else { out.append(p) }
     }
 }

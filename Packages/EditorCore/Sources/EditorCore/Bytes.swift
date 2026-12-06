@@ -77,3 +77,49 @@ public enum UTF8Util {
         return o
     }
 }
+
+/// A growable byte buffer for the large per-chunk buffers of parallel search and Replace All (PLAN 3.12). From
+/// 256 KB up it lives in its own VM pages: megabyte buffers from malloc, filled on worker threads, stay dirty in
+/// malloc's regions after they are freed, and `malloc_zone_pressure_relief` does not return them. A parallel Replace
+/// All in the 1 GB log kept about 30 MB that way. `munmap` returns the pages at once.
+final class PageBuffer: @unchecked Sendable {
+    private static let mapThreshold = 256 << 10
+    private(set) var base: UnsafeMutableRawPointer
+    private(set) var capacity: Int
+    private(set) var count = 0
+
+    init(capacity: Int) {
+        (base, self.capacity) = Self.allocate(max(1, capacity))
+    }
+
+    deinit { Self.release(base, capacity) }
+
+    var bytes: UnsafeRawBufferPointer { UnsafeRawBufferPointer(start: base, count: count) }
+
+    func append(_ b: UnsafeRawBufferPointer) {
+        guard let src = b.baseAddress, b.count > 0 else { return }
+        if count + b.count > capacity {
+            let (p, grown) = Self.allocate(max(2 * capacity, count + b.count))
+            p.copyMemory(from: base, byteCount: count)
+            Self.release(base, capacity)
+            base = p
+            capacity = grown
+        }
+        (base + count).copyMemory(from: src, byteCount: b.count)
+        count += b.count
+    }
+
+    private static func allocate(_ n: Int) -> (UnsafeMutableRawPointer, Int) {
+        guard n >= mapThreshold else { return (UnsafeMutableRawPointer.allocate(byteCount: n, alignment: 16), n) }
+        let page = Int(getpagesize())
+        let size = (n + page - 1) / page * page
+        guard let p = mmap(nil, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0), p != MAP_FAILED else {
+            fatalError("out of memory")
+        }
+        return (p, size)
+    }
+
+    private static func release(_ p: UnsafeMutableRawPointer, _ capacity: Int) {
+        if capacity >= mapThreshold { munmap(p, capacity) } else { p.deallocate() }
+    }
+}

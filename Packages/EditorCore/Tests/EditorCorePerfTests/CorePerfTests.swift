@@ -95,4 +95,66 @@ final class CorePerfTests: XCTestCase {
             XCTAssertEqual(total, Self.size * 2)
         }
     }
+
+    // MARK: Phase 4
+
+    func indexedTree() -> PieceTree {
+        PieceTree(original: Self.source, chunkNewlines: LineIndex.chunkCounts(Self.source, range: 0..<LineIndex.chunkCount(Self.source)))
+    }
+
+    func wait<T: Sendable>(_ body: @escaping @Sendable () async throws -> T) -> T? {
+        let exp = expectation(description: "async")
+        nonisolated(unsafe) var out: T?
+        Task { out = try? await body(); exp.fulfill() }
+        wait(for: [exp], timeout: 120)
+        return out
+    }
+
+    /// 1,000 cursors spread over 256 MB, typing: one edit per keystroke (PLAN 8 Phase 4: keystroke budget).
+    func testThousandCursorsTyping() {
+        let t = indexedTree()
+        let lines = t.newlineCount
+        let carets = (0..<1000).map { t.lineStart($0 * (lines / 1000)) }
+        measure(metrics: [XCTClockMetric(), XCTMemoryMetric()]) {
+            let b = EditBuffer(tree: t)
+            b.setSelections(carets.map { Selection(caret: $0) }, primary: 0)
+            for i in 0..<100 { b.insert(String(UnicodeScalar(UInt8(97 + i % 26)))) }
+            XCTAssertEqual(b.tree.byteCount, Self.size + 100_000)
+        }
+    }
+
+    /// Parallel regex count over 256 MB (PLAN 7: regex, 1 GB, all matches < 2 s).
+    func testRegexParallelCount() throws {
+        let t = indexedTree().inserting(Array("ERROR 42\n".utf8), at: Self.size / 2)
+        let s = try XCTUnwrap(try TextSearch(SearchQuery(#"ERROR \d+"#, isRegex: true)))
+        var n: Int?
+        measure(metrics: [XCTClockMetric()]) { n = wait { try await s.count(in: t) } ?? nil }
+        XCTAssertEqual(n, 1)
+    }
+
+    /// Literal count, parallel chunks (Phase 3: single-threaded 137 ms for 256 MB).
+    func testLiteralParallelCount() throws {
+        let t = indexedTree().inserting(Array("needle".utf8), at: Self.size - 100)
+        let s = try XCTUnwrap(try TextSearch(SearchQuery("needle")))
+        var n: Int?
+        measure(metrics: [XCTClockMetric()]) { n = wait { try await s.count(in: t) } ?? nil }
+        XCTAssertEqual(n, 1)
+    }
+
+    /// Replace all with 3.3M matches (one per line), streamed to a file.
+    func testReplaceAllStreamed() throws {
+        let t = indexedTree()
+        let s = try XCTUnwrap(try TextSearch(SearchQuery("a\n", isRegex: false)))
+        let dir = NSTemporaryDirectory()
+        measure(metrics: [XCTClockMetric(), XCTMemoryMetric()]) {
+            let r = wait { try await s.replaceAll(in: t, with: ReplacementTemplate(literal: "b\n"), outputDirectory: dir) }
+            if case .rewritten(let nt, let n, let path)?? = r {
+                XCTAssertEqual(n, Self.size / 80)
+                XCTAssertEqual(nt.byteCount, Self.size)
+                if let path { unlink(path) }
+            } else {
+                XCTFail("expected rewrite")
+            }
+        }
+    }
 }

@@ -67,8 +67,38 @@ enum MainMenu {
         find.addItem(withTitle: "Find Next", action: #selector(MainWindowController.findNext(_:)), keyEquivalent: "g")
         find.addItem(withTitle: "Find Previous", action: #selector(MainWindowController.findPrevious(_:)), keyEquivalent: "G")
         find.addItem(withTitle: "Use Selection for Find", action: #selector(MainWindowController.useSelectionForFind(_:)), keyEquivalent: "e")
+        find.addItem(.separator())
+        find.addItem(withTitle: "Find and Replace…", action: #selector(MainWindowController.showFindAndReplace(_:)),
+                     keyEquivalent: "f").keyEquivalentModifierMask = [.command, .option]
+        find.addItem(withTitle: "Replace", action: #selector(MainWindowController.replace(_:)), keyEquivalent: "")
+        find.addItem(withTitle: "Replace All", action: #selector(MainWindowController.replaceAll(_:)), keyEquivalent: "")
+        find.addItem(withTitle: "Select All Matches", action: #selector(MainWindowController.selectAllMatches(_:)), keyEquivalent: "")
         edit.addItem(withTitle: "Find", action: nil, keyEquivalent: "").submenu = find
         add(edit, title: "Edit", to: main)
+
+        // Multiple cursors (PLAN 8 Phase 4), Sublime's shortcuts.
+        let selection = NSMenu(title: "Selection")
+        selection.addItem(withTitle: "Split into Lines", action: #selector(EditorView.splitSelectionIntoLines(_:)), keyEquivalent: "L")
+        let above = selection.addItem(withTitle: "Add Cursor Above", action: #selector(EditorView.addCursorAbove(_:)),
+                                      keyEquivalent: String(Character(UnicodeScalar(NSUpArrowFunctionKey)!)))
+        above.keyEquivalentModifierMask = [.control, .shift]
+        let below = selection.addItem(withTitle: "Add Cursor Below", action: #selector(EditorView.addCursorBelow(_:)),
+                                      keyEquivalent: String(Character(UnicodeScalar(NSDownArrowFunctionKey)!)))
+        below.keyEquivalentModifierMask = [.control, .shift]
+        selection.addItem(withTitle: "Add Next Occurrence", action: #selector(EditorView.addNextOccurrence(_:)), keyEquivalent: "d")
+        selection.addItem(withTitle: "Select All Occurrences", action: #selector(EditorView.selectAllOccurrences(_:)),
+                          keyEquivalent: "g").keyEquivalentModifierMask = [.command, .control]
+        selection.addItem(withTitle: "Single Selection", action: #selector(EditorView.singleSelection(_:)), keyEquivalent: "")
+        add(selection, title: "Selection", to: main)
+
+        let view = NSMenu(title: "View")
+        view.addItem(withTitle: "Show Minimap", action: #selector(MainWindowController.toggleMinimap(_:)), keyEquivalent: "")
+        add(view, title: "View", to: main)
+
+        let go = NSMenu(title: "Go")
+        go.addItem(withTitle: "Command Palette…", action: #selector(MainWindowController.showCommandPalette(_:)), keyEquivalent: "P")
+        go.addItem(withTitle: "Go to Line…", action: #selector(MainWindowController.goToLine(_:)), keyEquivalent: "l")
+        add(go, title: "Go", to: main)
 
         let window = NSMenu(title: "Window")
         window.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")

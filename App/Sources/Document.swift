@@ -81,7 +81,7 @@ final class Document {
     /// Part of the mapped original vanished (truncated by another process on a volume where the mapping could not
     /// keep the old bytes); the lost bytes read as zeros. Such a document is not edited or saved any more.
     var isSourceDamaged: Bool { tree.original.faultCount > 0 }
-    var isEditable: Bool { !isReadOnly && loadProgress == nil && !isSourceDamaged }
+    var isEditable: Bool { !isReadOnly && loadProgress == nil && replaceProgress == nil && !isSourceDamaged }
 
     init() {
         buffer = EditBuffer(tree: PieceTree([UInt8]()))
@@ -213,6 +213,8 @@ final class Document {
         isClosed = true
         for t in indexTasks { t.cancel() }
         loadTask?.cancel()
+        replaceTask?.cancel()
+        replaceTimer?.invalidate()
         progressTimer?.invalidate()
         if presenting { NSFileCoordinator.removeFilePresenter(presenter) }
         presenting = false
@@ -394,6 +396,94 @@ final class Document {
         case .failure(let error):
             onStateChange?()
             onLoadFailed?(error)
+        }
+    }
+
+    // MARK: Replace All (PLAN 3.8)
+
+    /// Fraction done while Replace All runs in the background; the document is read-only meanwhile.
+    private(set) var replaceProgress: Double?
+    private var replaceTask: Task<Void, Never>?
+    /// Polls `replaceFraction` at 10 Hz only while Replace All runs (no timers when idle, PLAN 3.12).
+    private var replaceTimer: Timer?
+    private let replaceFraction = SharedFraction()
+    private var replaceDone: ((Result<Int, Error>?) -> Void)?
+
+    /// Replaces every match of `search` with `template` off the main thread, as one undo step: piece edits up to
+    /// 100k matches, else the text is streamed into a new original in the container (PLAN 3.8). `done` gets the
+    /// number of replacements, or an error (pattern too expensive), or nil when cancelled.
+    func replaceAll(_ search: TextSearch, with template: ReplacementTemplate,
+                    done: @escaping (Result<Int, Error>?) -> Void) {
+        guard isEditable else { return done(nil) }
+        let tree = buffer.tree
+        let dir = Document.buffersDirectory()?.path
+        replaceProgress = 0
+        replaceFraction.set(0)
+        let fraction = replaceFraction
+        replaceDone = done
+        replaceTask = Task.detached(priority: .userInitiated) { [weak self] in
+            let result: Result<ReplaceAllResult?, Error>
+            do {
+                result = .success(try await search.replaceAll(in: tree, with: template, outputDirectory: dir,
+                                                               progress: { fraction.set($0) }))
+            } catch {
+                result = .failure(error)
+            }
+            await MainActor.run {
+                guard let self, !self.isClosed else {
+                    if case .success(.rewritten(_, _, let path?)?) = result { unlink(path) }
+                    return
+                }
+                let r = self.finishReplace(result, tree)
+                let done = self.replaceDone
+                self.replaceDone = nil
+                done?(r)
+            }
+        }
+        // Its own timer: a reload can start (and finish) while this runs, and must keep its progress timer.
+        replaceTimer?.invalidate()
+        replaceTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.replaceProgress != nil else { return }
+                self.replaceProgress = self.replaceFraction.value
+                self.onStateChange?()
+            }
+        }
+        onStateChange?()
+    }
+
+    func cancelReplaceAll() { replaceTask?.cancel() }
+
+    private func finishReplace(_ result: Result<ReplaceAllResult?, Error>, _ tree: PieceTree) -> Result<Int, Error>? {
+        replaceTimer?.invalidate()
+        replaceTimer = nil
+        replaceTask = nil
+        replaceProgress = nil
+        defer { onStateChange?() }
+        // Editing was blocked, so the text is the one searched (a reload could still have replaced it).
+        let r: ReplaceAllResult?
+        switch result {
+        case .failure(let e): return .failure(e)
+        case .success(let v): r = v
+        }
+        guard let r, buffer.tree.isIdentical(to: tree) else {
+            if case .rewritten(_, _, let path?)? = r { unlink(path) }
+            return nil
+        }
+        let head = buffer.selection.head
+        switch r {
+        case .edits(let plan):
+            guard !plan.ranges.isEmpty else { return .success(0) }
+            buffer.apply(plan.ranges, arena: plan.arena, slices: plan.slices, name: "Replace All") { m in
+                SelectionSet(Selection(caret: m.map(head)))
+            }
+            onChange?()
+            return .success(plan.ranges.count)
+        case .rewritten(let newTree, let count, let path):
+            if let path { ownedFiles.insert(path) }
+            buffer.replaceAll(with: newTree, name: "Replace All", selectionAfter: Selection(caret: min(head, newTree.byteCount)))
+            onChange?()
+            return .success(count)
         }
     }
 
