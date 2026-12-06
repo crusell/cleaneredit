@@ -15,7 +15,7 @@ extension Bench {
 
     func soakReceived(_ urls: [URL]) {
         app.open(urls)
-        let fileTabs = app.windows.controllers.reduce(0) { $0 + $1.tabs.filter { $0.url != nil }.count }
+        let fileTabs = fileTabCount
         let expected = LaunchMode.value(of: "--soak-files").flatMap(Int.init) ?? 1
         guard soak == nil, fileTabs >= expected, let seconds = Bench.soakSeconds else { return }
         soak = SoakRun(bench: self, seconds: seconds)
@@ -95,8 +95,7 @@ final class SoakRun {
             type(doc, view) {
                 self.scroll(view) {
                     self.search(doc) {
-                        while doc.isDirty, doc.buffer.undo() {}
-                        view.textChanged()
+                        self.revert(doc, view)
                         view.renderFrame()
                         self.maybePreview(wc, doc) { self.sampleThenCycle() }
                     }
@@ -153,12 +152,17 @@ final class SoakRun {
         after(2) {
             wc.editorView.insertText("x", replacementRange: NSRange(location: NSNotFound, length: 0))
             self.after(1) {
-                while doc.isDirty, doc.buffer.undo() {}
-                wc.editorView.textChanged()
+                self.revert(doc, wc.editorView)
                 if wc.preview != nil { wc.toggleMarkdownPreview(nil) }
                 self.after(0.5, then)
             }
         }
+    }
+
+    /// Undo back to the saved text.
+    private func revert(_ doc: Document, _ view: EditorView) {
+        while doc.isDirty, doc.buffer.undo() {}
+        view.textChanged()
     }
 
     private func finish() {

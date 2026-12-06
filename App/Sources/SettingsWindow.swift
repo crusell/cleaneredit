@@ -58,6 +58,15 @@ class SettingsPane: NSViewController {
 
     func build() {}
 
+    /// A bordered text view of fixed size, as tall as `height`.
+    func scrollableText(_ scroll: NSScrollView, height: CGFloat) -> NSScrollView {
+        scroll.borderType = .bezelBorder
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        scroll.widthAnchor.constraint(equalToConstant: 472).isActive = true
+        scroll.heightAnchor.constraint(equalToConstant: height).isActive = true
+        return scroll
+    }
+
     func note(_ text: String) -> NSTextField {
         let f = NSTextField(wrappingLabelWithString: text)
         f.textColor = .secondaryLabelColor
@@ -126,7 +135,6 @@ final class FoldersPane: SettingsPane, NSTextViewDelegate {
 
     override func build() {
         stack.addArrangedSubview(NSTextField(labelWithString: "Exclude from folders (gitignore patterns, one per line):"))
-        scroll.borderType = .bezelBorder
         excludes.isRichText = false
         excludes.font = .monospacedSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
         excludes.isAutomaticQuoteSubstitutionEnabled = false
@@ -135,10 +143,7 @@ final class FoldersPane: SettingsPane, NSTextViewDelegate {
         excludes.string = Preferences.folderExcludes.joined(separator: "\n")
         excludes.delegate = self
         excludes.setAccessibilityLabel("Exclude patterns")
-        scroll.translatesAutoresizingMaskIntoConstraints = false
-        scroll.widthAnchor.constraint(equalToConstant: 472).isActive = true
-        scroll.heightAnchor.constraint(equalToConstant: 120).isActive = true
-        stack.addArrangedSubview(scroll)
+        stack.addArrangedSubview(scrollableText(scroll, height: 120))
         stack.addArrangedSubview(note("Example: node_modules/ or *.min.js. Hidden folders and .gitignore entries are "
             + "always left out of the index. Applies to folders opened afterwards."))
     }
@@ -159,15 +164,11 @@ final class AcknowledgementsPane: SettingsPane {
     var textView: NSTextView { scroll.documentView as! NSTextView }
 
     override func build() {
-        scroll.borderType = .bezelBorder
         textView.isEditable = false
         textView.font = .monospacedSystemFont(ofSize: NSFont.smallSystemFontSize, weight: .regular)
         textView.string = Self.text
         textView.setAccessibilityLabel("Third-party licenses")
-        scroll.translatesAutoresizingMaskIntoConstraints = false
-        scroll.widthAnchor.constraint(equalToConstant: 472).isActive = true
-        scroll.heightAnchor.constraint(equalToConstant: 320).isActive = true
         stack.addArrangedSubview(note("CleanerEdit includes the following open-source software:"))
-        stack.addArrangedSubview(scroll)
+        stack.addArrangedSubview(scrollableText(scroll, height: 320))
     }
 }

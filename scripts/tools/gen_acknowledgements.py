@@ -50,8 +50,7 @@ rows = re.findall(r"^\| ([^|]+?) \| ([\w.-]+/[\w.-]+)[^|]*\| ([^|]+?) \|", readm
 upstream = {repo.split("/")[1]: (lang, repo, ver) for lang, repo, ver in rows if lang != "Language"}
 for lic in sorted((root / "Vendor/tree-sitter-grammars/licenses").glob("*.txt")):
     gid = lic.stem
-    repo_name = "tree-sitter-" + {"c_sharp": "c-sharp", "markdown_inline": "markdown", "tsx": "typescript",
-                                  "cpp": "cpp", "bash": "bash"}.get(gid, gid)
+    repo_name = "tree-sitter-" + {"c_sharp": "c-sharp", "markdown_inline": "markdown", "tsx": "typescript"}.get(gid, gid)
     lang, repo, ver = upstream.get(repo_name, (gid, "", "?"))
     title = f"tree-sitter grammar: {gid}"
     entries.append((title, f"https://github.com/{repo}" if repo else "", ver, lic))

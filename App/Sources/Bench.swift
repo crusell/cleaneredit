@@ -15,9 +15,9 @@ final class Bench {
     var windowsMeasured = false
     /// The soak run, once its files are open (`Bench+Soak.swift`).
     var soak: SoakRun?
-    var started = false
+    private var started = false
     private var opened: [Document] = []
-    let frames = Int(LaunchMode.value(of: "--frames") ?? "") ?? 600
+    private let frames = Int(LaunchMode.value(of: "--frames") ?? "") ?? 600
 
     init(app: AppDelegate) {
         self.app = app
@@ -27,7 +27,7 @@ final class Bench {
         EditorView.renderOffscreen = locked || CommandLine.arguments.contains("--offscreen")
     }
 
-    let screenLocked: Bool
+    private let screenLocked: Bool
     /// Keeps App Nap from throttling the app (and its background parses) while it measures unattended.
     private var activity: NSObjectProtocol?
 
@@ -406,6 +406,9 @@ final class Bench {
     }
 
     // MARK: Helpers
+
+    /// Tabs with a file, across every window (session and soak runs wait for all their files).
+    var fileTabCount: Int { app.windows.controllers.reduce(0) { $0 + $1.tabs.filter { $0.url != nil }.count } }
 
     static let settle: TimeInterval = 3
 

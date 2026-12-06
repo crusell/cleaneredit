@@ -14,7 +14,7 @@ extension Bench {
 
     func makeSession(_ urls: [URL]) {
         app.open(urls)
-        let fileTabs = app.windows.controllers.reduce(0) { $0 + $1.tabs.filter { $0.url != nil }.count }
+        let fileTabs = fileTabCount
         guard let n = Bench.sessionMakeCount, fileTabs >= n else { return }
         let ok = app.session?.flush(wait: true) ?? false
         Report.emit("sessionWritten", ["tabs": fileTabs, "ok": ok])

@@ -73,14 +73,7 @@ public struct TextWindow: Sendable, Equatable {
 
     /// Line (0-based, window-relative) containing UTF-16 offset `u`, clamped to the window.
     public func line(forUTF16 u: Int) -> Int {
-        let starts = lineStarts()
-        let target = min(max(0, u), utf16.count)
-        var lo = 0, hi = starts.count - 1
-        while lo < hi {                       // last start <= target
-            let mid = (lo + hi + 1) / 2
-            if starts[mid] <= target { lo = mid } else { hi = mid - 1 }
-        }
-        return lo
+        utf16.prefix(max(0, u)).lazy.filter { $0 == 10 }.count
     }
 
     /// UTF-16 range of `line` including its "\n"; nil if the window has no such line.
