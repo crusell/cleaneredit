@@ -185,6 +185,21 @@ final class TempTree {
         #expect(index.apply([.init("moved/deep", rescan: true)]))
         #expect(index.snapshot.paths == [".gitignore", "c.txt", "moved/b.txt", "moved/deep/new.txt"])
     }
+
+    @Test func indexHandlesKindChanges() throws {
+        let t = try TempTree()
+        try t.write("p")
+        try t.write("q/inner.txt")
+        let index = FolderIndex(scanner: FolderScanner(root: t.root))
+        index.build()
+        // File "p" becomes a directory, directory "q" becomes a file (one coalesced event each).
+        try t.remove("p")
+        try t.write("p/new.txt")
+        try t.remove("q")
+        try t.write("q")
+        #expect(index.apply([.init("p", rescan: true), .init("q")]))
+        #expect(index.snapshot.paths == ["p/new.txt", "q"])
+    }
 }
 
 @Suite struct FuzzyPathTests {

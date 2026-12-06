@@ -131,8 +131,9 @@ final class FolderController {
                     everything = true
                 }
                 // Content and metadata changes (writes, the access time a read updates, xattrs) change neither the
-                // index nor a listing; only creations, removals and renames do.
-                if flag & FolderController.structuralFlags == 0 { continue }
+                // index nor a listing; only creations, removals and renames do. A `.gitignore` written in place
+                // changes the rules, so its events always pass (the index rebuilds).
+                if flag & FolderController.structuralFlags == 0 && !p.hasSuffix("/.gitignore") { continue }
                 var path = p
                 while path.count > 1, path.hasSuffix("/") { path.removeLast() }
                 guard let rel = FolderController.relative(path, root: root) else { continue }

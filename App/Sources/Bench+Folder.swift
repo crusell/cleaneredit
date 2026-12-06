@@ -29,7 +29,11 @@ extension Bench {
         }
         wc.openFolder(url)
         waitFor({ wc.folder?.index.isBuilt == true && wc.folder?.indexMs != nil && shown }, deadline: Perf.now() + 120) {
-            guard let f = wc.folder else { return }
+            guard let f = wc.folder else {
+                Report.emit("folderFailed", ["folder": url.lastPathComponent])
+                self.busy = false
+                return self.next()
+            }
             let list = f.index.snapshot
             fields["indexMs"] = f.indexMs ?? -1
             fields["indexedFiles"] = list.count

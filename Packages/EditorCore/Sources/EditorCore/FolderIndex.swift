@@ -239,6 +239,9 @@ public final class FolderIndex: Sendable {
             let exists = lstat(scanner.absolute(c.path), &st) == 0
             let fmt = st.st_mode & S_IFMT
             if exists && fmt == S_IFDIR {
+                // A file replaced by a directory of the same name.
+                let removedFile = state.withLock { $0.remove(c.path) }
+                changed = changed || removedFile
                 guard c.rescan else { continue }
                 let sub = scanner.shouldIndex(c.path, isDirectory: true, cache: &cache) ? scanner.scan(c.path) : PathList()
                 guard let sub else { continue }
@@ -255,7 +258,10 @@ public final class FolderIndex: Sendable {
                     var t = stat()
                     keep = stat(scanner.absolute(c.path), &t) == 0 && (t.st_mode & S_IFMT) == S_IFREG
                 }
-                let did = state.withLock { keep ? $0.insert(c.path) : $0.remove(c.path) }
+                let did = state.withLock { list in
+                    let file = keep ? list.insert(c.path) : list.remove(c.path)
+                    return list.removeAll(under: c.path) > 0 || file      // a directory replaced by a file
+                }
                 changed = changed || did
             } else {
                 let did = state.withLock { list in list.remove(c.path) || list.removeAll(under: c.path) > 0 }

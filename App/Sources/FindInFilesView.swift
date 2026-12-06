@@ -264,7 +264,10 @@ final class FindInFilesView: NSView, NSTableViewDataSource, NSTableViewDelegate,
         let range = r.ranges[m]
         let rel = relativePath(ofResult: k)
         if let tree = bufferText?(rel) {
-            let p = Self.preview(line: line, range: range, readBytes: { lo, hi in tree.copyBytes(lo..<min(hi, tree.byteCount)) })
+            // The buffer may have shrunk since the search: the match offset can be past its end.
+            let p = Self.preview(line: line, range: range, readBytes: { lo, hi in
+                lo <= tree.byteCount ? tree.copyBytes(lo..<min(hi, tree.byteCount)) : []
+            })
             previews[row] = p
             return p
         }

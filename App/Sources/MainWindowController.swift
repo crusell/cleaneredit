@@ -857,7 +857,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     }
 
     /// The folder index changed while the palette lists files.
-    func paletteIndexChanged() { palette?.update() }
+    func paletteIndexChanged() { palette?.indexChanged() }
 
     func closePalette() {
         guard let p = palette, !p.isHidden else { return }
@@ -935,7 +935,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         switch item.action {
         case #selector(saveDocument(_:)), #selector(saveDocumentAs(_:)):
             return activeDocument.map { !$0.isSaving && $0.loadProgress == nil } ?? false
-        case #selector(closeTab(_:)), #selector(showFindBar(_:)), #selector(showFindAndReplace(_:)):
+        case #selector(closeTab(_:)):
+            return activeTab != nil         // a Find Results tab has no document
+        case #selector(showFindBar(_:)), #selector(showFindAndReplace(_:)):
             return activeDocument != nil
         case #selector(findNext(_:)), #selector(findPrevious(_:)), #selector(selectAllMatches(_:)):
             return activeDocument != nil && currentSearch != nil

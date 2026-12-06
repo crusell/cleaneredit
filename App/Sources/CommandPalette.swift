@@ -1,5 +1,6 @@
 import AppKit
 import EditorCore
+import Synchronization
 
 /// Command palette (PLAN 3.10): a field over a list. Plain text fuzzy-filters the menu commands and open tabs,
 /// `:123` (or `:123:4`) goes to a line, `#` lists Markdown headings. Commands come from the main menu, so the
@@ -41,6 +42,8 @@ final class CommandPalette: NSView, NSTextFieldDelegate, NSTableViewDataSource, 
     private(set) var mode: Mode = .commands
     /// Ranked file items of the last finished folder search, and the query they are for.
     private var fileResults: (query: String, items: [Item])?
+    /// The folder index changed since `fileResults` was ranked (it still shows until the new ranking).
+    private var fileResultsStale = false
     private var fileSearch: Task<Void, Never>?
     private var fileGeneration = 0
     /// Folders up to this many files are ranked on the main thread (no flicker); larger ones in the background.
@@ -99,6 +102,7 @@ final class CommandPalette: NSView, NSTextFieldDelegate, NSTableViewDataSource, 
     func open(with text: String, mode: Mode = .commands) {
         self.mode = mode
         fileResults = nil
+        fileResultsStale = false
         field.placeholderString = mode == .files ? "File, :line, #heading or >command" : "Command, tab, :line or #heading"
         headings = nil
         field.stringValue = text
@@ -172,22 +176,37 @@ final class CommandPalette: NSView, NSTextFieldDelegate, NSTableViewDataSource, 
         if list.count <= Self.syncFileLimit {
             return tabs + Self.rankFiles(q, list, excluding: openPaths).map(\.item)
         }
-        if let r = fileResults, r.query == q { return tabs + r.items }
+        if let r = fileResults, r.query == q, !fileResultsStale { return tabs + r.items }
         fileSearch?.cancel()
         fileGeneration += 1
         let gen = fileGeneration
         let worker = Task.detached(priority: .userInitiated) {
-            Self.rankFiles(q, list, excluding: openPaths, isCancelled: { Task.isCancelled })
+            // FuzzyPath polls `isCancelled` on its worker threads, where `Task.isCancelled` is always false.
+            let flag = CancelFlag()
+            return await withTaskCancellationHandler {
+                Self.rankFiles(q, list, excluding: openPaths, isCancelled: { flag.value.load(ordering: .relaxed) })
+            } onCancel: { flag.value.store(true, ordering: .relaxed) }
         }
         fileSearch = Task { [weak self] in
             let found = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
             guard let self, !Task.isCancelled, self.fileGeneration == gen else { return }
             self.fileResults = (q, found.map(\.item))
+            self.fileResultsStale = false
             if self.field.stringValue == q { self.update() }
             self.onFilesRanked?()
         }
         // Meanwhile: the tabs, and the previous ranking (it narrows as you type).
         return tabs + (fileResults?.items ?? [])
+    }
+
+    /// The folder index changed: rank the files again.
+    func indexChanged() {
+        fileResultsStale = true
+        update()
+    }
+
+    final class CancelFlag: Sendable {
+        let value = Atomic<Bool>(false)
     }
 
     struct FileHit: Sendable {

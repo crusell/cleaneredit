@@ -38,6 +38,9 @@ extension MainWindowController {
 
     @objc func closeFolder(_ sender: Any?) {
         guard let f = folder else { return }
+        // Results and a waiting search hold paths relative to this folder: they must not run against the next one.
+        pendingFindInFiles = nil
+        if let t = findResultsTab, let i = tabs.firstIndex(where: { $0 === t }) { closeTab(at: i) }
         f.close()
         folder = nil
         sidebar.show(nil)
@@ -285,6 +288,17 @@ extension MainWindowController {
         var remaining = files.count
         var replaced = 0
         var failures: [String] = []
+        var finished = false
+        // Once, when every file is done: completions can run synchronously (a read-only document) or never start
+        // (every load failed).
+        let finish = { [weak self, weak view] in
+            guard remaining == 0, !finished else { return }
+            finished = true
+            let ok = files.count - failures.count
+            view?.status.stringValue = "Replaced \(replaced) in \(ok) file\(ok == 1 ? "" : "s")"
+                + (failures.isEmpty ? "" : "; failed: " + failures.prefix(5).joined(separator: ", "))
+            self?.onReplaceInFilesDone?(replaced, failures)
+        }
         view.status.stringValue = "Replacing…"
         for rel in files {
             let url = f.absoluteURL(rel)
@@ -294,18 +308,15 @@ extension MainWindowController {
                 remaining -= 1
                 continue
             }
-            doc.replaceAll(search, with: template) { [weak self, weak view] result in
+            doc.replaceAll(search, with: template) { [weak self] result in
                 remaining -= 1
                 if case .success(let n)? = result { replaced += n } else { failures.append(rel) }
                 if doc === self?.activeDocument { self?.editorView.textChanged() }
                 self?.refresh()
-                guard remaining == 0, let view else { return }
-                view.status.stringValue = "Replaced \(replaced) in \(files.count - failures.count) file\(files.count - failures.count == 1 ? "" : "s")"
-                    + (failures.isEmpty ? "" : "; failed: " + failures.prefix(5).joined(separator: ", "))
-                self?.onReplaceInFilesDone?(replaced, failures)
+                finish()
             }
         }
-        if remaining == 0 { onReplaceInFilesDone?(replaced, failures) }
+        finish()
     }
 
     /// The document for `url`: its open tab's (loaded now if needed), or a new background tab.

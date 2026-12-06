@@ -13,6 +13,8 @@ final class SidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate,
         /// Nil until listed.
         var children: [Node]?
         var loading = false
+        /// A change was reported while a listing was in flight: list again when it lands.
+        var reloadPending = false
 
         init(name: String, isDirectory: Bool, parent: Node?) {
             self.name = name
@@ -93,7 +95,11 @@ final class SidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate,
     // MARK: Loading
 
     private func load(_ node: Node) {
-        guard let folder, !node.loading else { return }
+        guard let folder else { return }
+        if node.loading {
+            if node.children != nil { node.reloadPending = true }      // a refresh, not the first listing
+            return
+        }
         node.loading = true
         let path = node.path
         folder.list(path) { [weak self, weak node] entries in
@@ -101,6 +107,10 @@ final class SidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate,
             node.loading = false
             self.apply(entries ?? [], to: node)
             if node === self.root { self.onRootShown?() }
+            if node.reloadPending {
+                node.reloadPending = false
+                self.load(node)
+            }
         }
     }
 
