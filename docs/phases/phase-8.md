@@ -102,7 +102,7 @@ Branch `phase-8-windows`. PLAN section 8, Phase 8 (with 3.13 Windows, 3.10 Shell
 | Moving a dirty tab between windows keeps its content and undo | PASS: `WindowsTests.testMovingADirtyTabKeepsContentUndoSelectionAndScroll`. Also every harness run moves tabs (dirty and untitled) between windows before the kill. |
 | Each extra empty window adds < 15 MB footprint | PASS as measured, but with a caveat: 12.3–13.1 MB per window (mean 12.8). The screen was locked, so the bench rendered offscreen and layer drawables were not exercised. See Measurements. |
 | Earlier hot-exit and folder tests still pass | PASS: harness default 20 / 20, `--folder` 10 / 10, `--large` 3 / 3; `scripts/test.sh` green (see below). |
-| Build and tests | PASS: `scripts/build.sh`; `scripts/test.sh` (135 EditorCore, 23 SessionCore, 10 MarkdownCore, 103 app tests incl. 9 `WindowsTests`, app perf tests skipped as before). |
+| Build and tests | PASS: `scripts/build.sh`; `scripts/test.sh` (EditorCore 135 Swift Testing + 9 XCTest, SessionCore 23, MarkdownCore 10, app 103 = 101 unit incl. 9 `WindowsTests` + 2 `RenderPerfTests`, 0 skipped). |
 
 Negative control: `scripts/hotexit-harness.sh 6 1000 --windows 3 --debounce-override 4` failed 2 of 6 runs with
 lost text, as it should. The other four were continuous runs or were saved by an immediate capture.
@@ -137,6 +137,20 @@ Notes:
 2. The one capture over 1 ms (seed 10) wrote one snapshot. Across 3 windows the capture adds per window: frame
    string, screen lookup (`deviceDescription`), folder record. The Phase 3 large harness has a similar outlier
    (1.26 ms). It is not fixed in this phase; see Deferred.
+
+## Gate re-verification
+
+Independent re-run on the same machine (screen locked again), from a clean state (`build/` and package `.build/`
+removed):
+- `scripts/build.sh` and `scripts/test.sh` pass, with the counts in the table above.
+- `scripts/hotexit-harness.sh 30 1 --windows 3`: 30 / 30 runs. Lost typing max 9.43 s, median 1.00 s. Capture
+  main-thread time p50 0.06 ms, p99 0.66 ms, max 1.94 ms (2 of 497 commits over 1 ms; same known outlier, see
+  Deferred). Writer p50 11.1 ms, p99 50.3 ms, max 75.5 ms.
+- Earlier modes: default 20 / 20 (capture max 0.84 ms), `--folder` 10 / 10 (max 0.67 ms), `--large` 3 / 3 (1 GB
+  restore load p50 9.5 ms, capture max 0.83 ms).
+- `scripts/measure-windows.sh ... 4`, twice: +13.2, +12.8, +12.8, +12.9 MB and +13.3, +12.8, +12.8, +12.8 MB per
+  extra window (37.0–37.2 → 88.7–88.9 MB for 1 → 5 windows; `footprint` reports 88 MB). Offscreen render target
+  again (note 1), so the drawable caveat and Manual check 1 still apply.
 
 ## Deviations from PLAN
 
