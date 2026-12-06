@@ -181,3 +181,26 @@ func rmdirAll(_ path: String) {
     for name in listDir(path) { unlink(path + "/" + name) }
     rmdir(path)
 }
+
+/// The guard must not hide real bugs: a write into a guarded read-only mapping still crashes. Checked in a child
+/// process (fork) so the test runner survives.
+@Suite struct MapGuardCrashTests {
+    @Test func writeIntoGuardedMappingStillCrashes() throws {
+        let path = tempPath("guard-write.txt")
+        defer { unlink(path) }
+        writeFile(path, LargeFileTests.lines(ByteSource.smallFileLimit))
+        let src = try ByteSource(path: path)
+        // fork() is unavailable to Swift; the child only stores one byte and dies.
+        typealias Fork = @convention(c) () -> pid_t
+        let fork = unsafeBitCast(dlsym(UnsafeMutableRawPointer(bitPattern: -2), "fork"), to: Fork.self)
+        let pid = fork()
+        if pid == 0 {
+            UnsafeMutableRawPointer(mutating: src.base!).storeBytes(of: 1, as: UInt8.self)
+            _exit(0)                                     // not reached
+        }
+        var status: Int32 = 0
+        waitpid(pid, &status, 0)
+        let signaled = (status & 0x7F) != 0 && (status & 0x7F) != 0x7F
+        #expect(signaled)                                // killed by SIGBUS/SIGSEGV, not looping or exiting 0
+    }
+}

@@ -40,8 +40,19 @@ static void forward(int sig, siginfo_t *info, void *context) {
     sigaction(sig, &dfl, NULL);
 }
 
+// Consecutive faults on one page. A read of a replaced page never faults again, so a page that keeps faulting is a
+// write into the read-only mapping (a bug): after a few rounds it goes to the default action instead of looping.
+static _Atomic(uintptr_t) last_page;
+static atomic_int repeats;
+
 static void handler(int sig, siginfo_t *info, void *context) {
     uintptr_t addr = (uintptr_t)info->si_addr;
+    uintptr_t this_page = addr & ~page_mask;
+    if (atomic_exchange(&last_page, this_page) == this_page) {
+        if (atomic_fetch_add(&repeats, 1) >= 16) { forward(sig, info, context); return; }
+    } else {
+        atomic_store(&repeats, 0);
+    }
     for (int i = 0; i < SLOTS; i++) {
         uintptr_t base = atomic_load_explicit(&slots[i].base, memory_order_acquire);
         if (!base) continue;
