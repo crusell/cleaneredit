@@ -26,6 +26,7 @@ public enum LineIndex {
         out.reserveCapacity(range.count)
         var i = range.lowerBound
         while i < range.upperBound {
+            if Task.isCancelled { return out + [UInt32](repeating: 0, count: range.upperBound - i) }
             let k = min(16, range.upperBound - i)               // read up to 16 chunks (1 MB) at once
             let off = i * chunkSize
             let want = min(k * chunkSize, size - off)
@@ -44,8 +45,26 @@ public enum LineIndex {
         return out
     }
 
+    /// Counts per 64 KB chunk of a file whose bytes are `tree`'s text (the file was just saved from `tree`), taken
+    /// from the tree's newline counts instead of rescanning: about 2 lookups per chunk. Nil if `tree`'s counts
+    /// are not known yet.
+    public static func chunkCounts(sameTextAs tree: PieceTree) -> [UInt32]? {
+        guard tree.newlinesKnown else { return nil }
+        let n = (tree.byteCount + chunkSize - 1) / chunkSize
+        var out: [UInt32] = []
+        out.reserveCapacity(n)
+        var before = 0
+        for i in 0..<n {
+            let after = tree.newlines(before: min(tree.byteCount, (i + 1) * chunkSize))
+            out.append(UInt32(after - before))
+            before = after
+        }
+        return out
+    }
+
     /// Counts for the whole file, scanned in parallel on a bounded task group at utility priority.
-    /// File-backed sources are read with `pread`; the mapping is the fallback.
+    /// File-backed sources are read with `pread`; the mapping is the fallback. Returns early (with partial counts
+    /// the caller must ignore) when the task is cancelled.
     public static func build(_ src: ByteSource, workers: Int = ProcessInfoLite.activeCores) async -> [UInt32] {
         let n = chunkCount(src)
         guard n > 0 else { return [] }

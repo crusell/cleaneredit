@@ -11,7 +11,7 @@ final class Tab {
     private let pendingURL: URL?
     /// Restored from the session manifest and not loaded yet.
     private(set) var record: TabRecord?
-    private let snapshotPath: String?
+    private let store: SessionStore?
     var viewState = EditorView.ViewState()
     /// Security-scoped bookmark of the document's file and the path it was made for (PLAN 4 File access).
     var bookmark: (path: String, data: Data)?
@@ -19,9 +19,16 @@ final class Tab {
     var snapshot: SnapshotRef?
     /// Captured and being written; becomes `snapshot` once its generation is committed.
     var pendingSnapshot: SnapshotRef?
+    /// Large tier, in-memory add buffer (an Untitled or small document that became large): the session's copy of
+    /// it in `buffers/` and how many bytes are known to be written there. Only new bytes are written each time.
+    var sessionAdd: (buffer: AddBuffer, name: String, written: Int)?
+    /// Large tier, in-memory original (a small file that became a large document): written once.
+    var sessionOriginal: (source: ByteSource, name: String)?
 
+    /// Unsaved text in the session: a text snapshot (small tier) or a journal (large tier, PLAN 5).
     struct SnapshotRef: Sendable {
-        let name: String
+        let name: String?
+        let journal: JournalRecord?
         let length: Int
         /// Buffer version it holds; a newer version needs a new snapshot.
         let version: Int
@@ -31,14 +38,14 @@ final class Tab {
         id = UUID().uuidString
         self.document = document
         pendingURL = nil
-        snapshotPath = nil
+        store = nil
     }
 
     init(url: URL) {
         id = UUID().uuidString
         document = nil
         pendingURL = url
-        snapshotPath = nil
+        store = nil
     }
 
     /// A tab from the session manifest; `store` locates its snapshot.
@@ -46,11 +53,14 @@ final class Tab {
         id = r.id
         record = r
         pendingURL = r.path.map { URL(fileURLWithPath: $0) }
-        snapshotPath = r.snapshot.map(store.snapshotPath)
+        self.store = store
         viewState = EditorView.ViewState(anchor: r.scrollAnchor, yOffset: r.scrollY, scrollX: r.scrollX)
         if let b = r.bookmark, let p = r.path { bookmark = (p, b) }
         // A restored buffer starts at version 0, so this snapshot stays valid until the first edit.
-        if let name = r.snapshot { snapshot = SnapshotRef(name: name, length: r.snapshotLength ?? 0, version: 0) }
+        if r.snapshot != nil || r.journal != nil {
+            snapshot = SnapshotRef(name: r.snapshot, journal: r.journal, length: r.snapshotLength ?? r.journal?.length ?? 0,
+                                   version: 0)
+        }
     }
 
     var url: URL? { document?.url ?? pendingURL }
@@ -61,8 +71,8 @@ final class Tab {
     func load() throws -> Document {
         if let document { return document }
         let d: Document
-        if let r = record {
-            let (doc, bm) = try Document.restore(r, snapshotPath: snapshotPath)
+        if let r = record, let store {
+            let (doc, bm) = try Document.restore(r, store: store)
             d = doc
             // The recorded selection holds only for the same text (a snapshot, or the file unchanged on disk);
             // in other text its byte offsets could fall inside a character.
@@ -79,7 +89,15 @@ final class Tab {
         return d
     }
 
-    func close() { document?.close() }
+    /// Closes the document and retires the session's large-tier copies of its buffers.
+    func close() {
+        document?.close()
+        for name in [sessionAdd?.name, sessionOriginal?.name].compactMap({ $0 }) {
+            if let dir = Document.buffersDirectory() { ContainerFiles.retire(dir.appendingPathComponent(name).path) }
+        }
+        sessionAdd = nil
+        sessionOriginal = nil
+    }
 }
 
 /// The one window (PLAN 3.10): custom tab bar, optional find bar, one editor view shared by all tabs, status bar.
@@ -194,6 +212,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             guard let self, let tab else { return }
             self.refresh()
             if tab === self.activeTab, let d = tab.document, d.hasExternalConflict { self.askAboutConflict(d) }
+        }
+        // A background transcode failed: the tab has nothing to show.
+        doc.onLoadFailed = { [weak self, weak tab, weak doc] error in
+            guard let self, let tab, let doc else { return }
+            self.presentError(error)
+            if doc.tree.byteCount == 0 && !doc.isDirty, let i = self.tabs.firstIndex(where: { $0 === tab }) {
+                self.closeTab(at: i)
+            }
         }
     }
 
@@ -338,10 +364,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
 
     private func fileText(_ doc: Document) -> String {
         var parts: [String] = []
+        if let p = doc.loadProgress { parts.append("Converting from \(doc.encoding.displayName)… \(Int(p * 100))%") }
+        if let p = doc.saveProgress { parts.append("Saving… \(Int(p * 100))%") }
+        if doc.isSourceDamaged { parts.append("File truncated by another app — can’t save") }
         if doc.isReadOnly { parts.append("Read-only") }
         if doc.isMissingOnDisk { parts.append("Deleted on disk") }
         if doc.hasExternalConflict { parts.append("Changed on disk") }
-        if doc.isLarge { parts.append("Large file") }
+        if doc.isLarge { parts.append(doc.isUncloned ? "Large file (not cloned)" : "Large file") }
         let le = doc.lineEndings
         parts.append(le.isMixed ? "Mixed (\(le.majority.displayName))" : le.majority.displayName)
         parts.append(doc.encoding.displayName)
@@ -387,9 +416,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     // MARK: Saving
 
     /// Saves `tab`; Untitled documents (and Save As) go through NSSavePanel, which grants sandbox access to the
-    /// chosen location (PLAN 4). Unrepresentable characters offer UTF-8 instead.
+    /// chosen location (PLAN 4). Unrepresentable characters offer UTF-8 instead. `background` streams a large
+    /// document's write off the main thread (Save from the menu); closing and quitting save synchronously.
     @discardableResult
-    func save(_ tab: Tab, choosingLocation: Bool) -> Bool {
+    func save(_ tab: Tab, choosingLocation: Bool, background: Bool = false) -> Bool {
         guard let doc = tab.document else { return true }       // unloaded tabs have no changes
         var target = doc.url
         if choosingLocation || target == nil {
@@ -399,19 +429,22 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             guard panel.runModal() == .OK, let url = panel.url else { return false }
             target = url
         }
+        if background, doc.isLarge {
+            doc.saveInBackground(to: target) { [weak self, weak tab] error in
+                guard let self else { return }
+                if let e = error as? DocumentError, e.unrepresentableOffset != nil, let tab, let doc = tab.document {
+                    if self.offerUTF8(e, doc, tab) { self.saveAsUTF8InBackground(tab, to: target) }
+                } else if let error {
+                    self.presentError(error)
+                }
+                self.refresh()
+            }
+            return true
+        }
         do {
             try doc.save(to: target)
         } catch let e as DocumentError where e.unrepresentableOffset != nil {
-            let alert = NSAlert()
-            alert.messageText = e.message
-            alert.informativeText = "Save it as UTF-8 instead? The first character that does not fit is selected."
-            alert.addButton(withTitle: "Save as UTF-8")
-            alert.addButton(withTitle: "Cancel")
-            if let o = e.unrepresentableOffset, tab === activeTab {
-                doc.buffer.selection = Selection(anchor: o, head: doc.buffer.nextCaret(after: o))
-                editorView.selectionChanged()
-            }
-            guard alert.runModal() == .alertFirstButtonReturn else { return false }
+            guard offerUTF8(e, doc, tab) else { return false }
             do { try doc.save(to: target, encoding: .utf8) } catch { presentError(error); return false }
         } catch {
             presentError(error)
@@ -421,8 +454,29 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         return true
     }
 
-    @objc func saveDocument(_ sender: Any?) { if let t = activeTab { save(t, choosingLocation: false) } }
-    @objc func saveDocumentAs(_ sender: Any?) { if let t = activeTab { save(t, choosingLocation: true) } }
+    private func saveAsUTF8InBackground(_ tab: Tab, to target: URL?) {
+        tab.document?.saveInBackground(to: target, encoding: .utf8) { [weak self] error in
+            if let error { self?.presentError(error) }
+            self?.refresh()
+        }
+    }
+
+    /// The text has a character the encoding cannot hold: select it and offer UTF-8. True to save as UTF-8.
+    private func offerUTF8(_ e: DocumentError, _ doc: Document, _ tab: Tab) -> Bool {
+        let alert = NSAlert()
+        alert.messageText = e.message
+        alert.informativeText = "Save it as UTF-8 instead? The first character that does not fit is selected."
+        alert.addButton(withTitle: "Save as UTF-8")
+        alert.addButton(withTitle: "Cancel")
+        if let o = e.unrepresentableOffset, tab === activeTab {
+            doc.buffer.selection = Selection(anchor: o, head: doc.buffer.nextCaret(after: o))
+            editorView.selectionChanged()
+        }
+        return alert.runModal() == .alertFirstButtonReturn
+    }
+
+    @objc func saveDocument(_ sender: Any?) { if let t = activeTab { save(t, choosingLocation: false, background: true) } }
+    @objc func saveDocumentAs(_ sender: Any?) { if let t = activeTab { save(t, choosingLocation: true, background: true) } }
     @objc func closeTab(_ sender: Any?) { if let i = activeIndex { closeTab(at: i) } }
     @objc func selectNextTab(_ sender: Any?) { if let i = activeIndex, tabs.count > 1 { activate((i + 1) % tabs.count) } }
     @objc func selectPreviousTab(_ sender: Any?) {
@@ -544,7 +598,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         switch item.action {
-        case #selector(saveDocument(_:)), #selector(saveDocumentAs(_:)), #selector(closeTab(_:)), #selector(showFindBar(_:)):
+        case #selector(saveDocument(_:)), #selector(saveDocumentAs(_:)):
+            return activeDocument.map { !$0.isSaving && $0.loadProgress == nil } ?? false
+        case #selector(closeTab(_:)), #selector(showFindBar(_:)):
             return activeDocument != nil
         case #selector(findNext(_:)), #selector(findPrevious(_:)):
             return activeDocument != nil && currentSearch != nil

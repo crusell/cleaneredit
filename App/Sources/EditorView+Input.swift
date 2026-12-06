@@ -57,9 +57,10 @@ extension EditorView: @MainActor NSTextInputClient {
 
     // MARK: Editing entry points
 
-    /// False (with a beep) when the document is read-only (NUL bytes, PLAN 3.9).
+    /// False (with a beep) when the document is read-only (NUL bytes, PLAN 3.9), still loading, or lost part of
+    /// its source (PLAN 3.2).
     func canEdit() -> Bool {
-        if document.isReadOnly { NSSound.beep(); return false }
+        if !document.isEditable { NSSound.beep(); return false }
         return true
     }
 
@@ -336,16 +337,16 @@ extension EditorView: @MainActor NSTextInputClient {
         switch item.action {
         case #selector(undo(_:)):
             item.title = buffer.undoName.map { "Undo \($0)" } ?? "Undo"
-            return buffer.canUndo && !document.isReadOnly
+            return buffer.canUndo && document.isEditable
         case #selector(redo(_:)):
             item.title = buffer.redoName.map { "Redo \($0)" } ?? "Redo"
-            return buffer.canRedo && !document.isReadOnly
+            return buffer.canRedo && document.isEditable
         case #selector(copy(_:)):
             return !buffer.selection.isEmpty
         case #selector(cut(_:)):
-            return !buffer.selection.isEmpty && !document.isReadOnly
+            return !buffer.selection.isEmpty && document.isEditable
         case #selector(paste(_:)):
-            return !document.isReadOnly && NSPasteboard.general.availableType(from: [.string]) != nil
+            return document.isEditable && NSPasteboard.general.availableType(from: [.string]) != nil
         default:
             return true
         }

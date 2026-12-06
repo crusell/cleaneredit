@@ -7,6 +7,11 @@ import SessionCore
 /// deactivation, sleep and quit. A capture builds the manifest records and immutable tree snapshots on the main
 /// thread (no I/O, no work proportional to text size) and hands them to a serial writer queue, which writes the
 /// snapshots of changed untitled/dirty buffers, then the manifest (SessionStore: temp, fsync, rename).
+///
+/// Two tiers (PLAN 5): buffers under `ByteSource.smallFileLimit` are written as full text; larger ones as a
+/// journal: the original (the clone or transcoded copy the document maps, or a small in-memory original written
+/// once), the add buffer (fsynced if file-backed, else only its new bytes appended) and a piece list of a few KB.
+/// The writer falls back to full text when a journal file has gone (a retired clone that undo brought back).
 @MainActor
 final class SessionController {
     let store: SessionStore
@@ -21,6 +26,8 @@ final class SessionController {
     private var firstChange: CFTimeInterval?
     private var lastChange: CFTimeInterval = 0
     private(set) var generation: UInt64 = 0
+    /// Container files documents no longer use (`ContainerFiles`), deleted once no generation references them.
+    private var retiring: Set<String> = []
 
     /// Measurement and harness hook, on the main thread after each commit: generation, main-thread capture ms,
     /// writer ms, snapshots written, success.
@@ -28,6 +35,17 @@ final class SessionController {
 
     init(store: SessionStore) {
         self.store = store
+        let buffers = store.buffers.standardizedFileURL.path
+        ContainerFiles.sink = { [weak self] path in
+            guard let self else { return }          // ending: the next launch's cleanup deletes it
+            let url = URL(fileURLWithPath: path).standardizedFileURL
+            if url.deletingLastPathComponent().path == buffers {
+                self.retiring.insert(url.lastPathComponent)
+                self.noteChange()
+            } else {
+                unlink(path)
+            }
+        }
     }
 
     /// Reads the last session (PLAN 3.12: before anything else). Orphaned snapshots are set aside for Recover….
@@ -71,7 +89,7 @@ final class SessionController {
         generation += 1
         let gen = generation
         var manifest = SessionManifest(generation: gen)
-        var writes: [(name: String, tree: PieceTree)] = []
+        var writes: [Write] = []
         var newSnapshots: [(tab: String, ref: Tab.SnapshotRef)] = []
         var needBookmarks: [(index: Int, url: URL)] = []
         if let wc = window {
@@ -104,15 +122,27 @@ final class SessionController {
                     if doc.url == nil ? doc.tree.byteCount > 0 : doc.isDirty {
                         if let s = tab.snapshot, s.version == doc.buffer.version {
                             r.snapshot = s.name
-                            r.snapshotLength = s.length
+                            r.snapshotLength = s.name == nil ? nil : s.length
+                            r.journal = s.journal
                         } else {
-                            let ref = Tab.SnapshotRef(name: SessionStore.snapshotName(tab: tab.id, revision: gen),
-                                                      length: doc.tree.byteCount, version: doc.buffer.version)
-                            writes.append((ref.name, doc.tree))
+                            let tree = doc.tree
+                            var ref: Tab.SnapshotRef
+                            if let plan = journalPlan(tab, tree, generation: gen) {
+                                ref = Tab.SnapshotRef(name: nil, journal: plan.record, length: tree.byteCount,
+                                                      version: doc.buffer.version)
+                                writes.append(Write(index: manifest.tabs.count, tab: tab.id, tree: tree, journal: plan,
+                                                    fallbackName: SessionStore.snapshotName(tab: tab.id, revision: gen)))
+                                r.journal = plan.record
+                            } else {
+                                ref = Tab.SnapshotRef(name: SessionStore.snapshotName(tab: tab.id, revision: gen), journal: nil,
+                                                      length: tree.byteCount, version: doc.buffer.version)
+                                writes.append(Write(index: manifest.tabs.count, tab: tab.id, tree: tree, journal: nil,
+                                                    fallbackName: ref.name!))
+                                r.snapshot = ref.name
+                                r.snapshotLength = ref.length
+                            }
                             newSnapshots.append((tab.id, ref))
                             tab.pendingSnapshot = ref
-                            r.snapshot = ref.name
-                            r.snapshotLength = ref.length
                         }
                     } else {
                         tab.snapshot = nil
@@ -122,6 +152,7 @@ final class SessionController {
                 manifest.tabs.append(r)
             }
         }
+        let retire = retiring
         let mainMs = Perf.ms(Perf.now() - start)
         Perf.signposter.endInterval("session capture", state)
 
@@ -129,6 +160,7 @@ final class SessionController {
         let job: @Sendable () -> Bool = { [weak self, manifest, writes, needBookmarks, newSnapshots] in
             let t0 = Perf.now()
             var m = manifest
+            var snapshots = newSnapshots
             var made: [(tab: String, path: String, data: Data)] = []
             for (i, url) in needBookmarks {
                 guard let d = try? url.bookmarkData(options: [.withSecurityScope], includingResourceValuesForKeys: nil,
@@ -137,9 +169,26 @@ final class SessionController {
                 made.append((m.tabs[i].id, url.path, d))
             }
             var ok = true
+            var deleted: Set<String> = []
+            var addWritten: [(tab: String, written: Int)] = []
             do {
-                for w in writes { try store.writeSnapshot(w.tree, name: w.name) }
-                try store.commit(m)
+                for w in writes {
+                    if let plan = w.journal, let written = try SessionController.writeJournal(plan, w.tree, store: store) {
+                        if let n = written { addWritten.append((w.tab, n)) }
+                    } else {
+                        // Small tier, or a journal whose files are gone: full text.
+                        try store.writeSnapshot(w.tree, name: w.fallbackName)
+                        m.tabs[w.index].journal = nil
+                        m.tabs[w.index].snapshot = w.fallbackName
+                        m.tabs[w.index].snapshotLength = w.tree.byteCount
+                        if let k = snapshots.firstIndex(where: { $0.tab == w.tab }) {
+                            let old = snapshots[k].ref
+                            snapshots[k].ref = Tab.SnapshotRef(name: w.fallbackName, journal: nil, length: old.length,
+                                                               version: old.version)
+                        }
+                    }
+                }
+                deleted = try store.commit(m, retiring: retire)
             } catch {
                 ok = false
                 Perf.log.error("session write failed: \(String(describing: error))")
@@ -147,10 +196,14 @@ final class SessionController {
             let writeMs = Perf.ms(Perf.now() - t0)
             let written = writes.count
             let succeeded = ok
+            let committedSnapshots = snapshots
+            let removed = deleted
+            let adds = addWritten
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     guard let self else { return }
-                    self.committed(ok: succeeded, snapshots: newSnapshots, bookmarks: made)
+                    self.retiring.subtract(removed)
+                    self.committed(ok: succeeded, snapshots: committedSnapshots, bookmarks: made, addWritten: adds)
                     self.onCommit?(gen, mainMs, writeMs, written, succeeded)
                 }
             }
@@ -161,12 +214,103 @@ final class SessionController {
         return true
     }
 
+    /// One buffer to write: a journal (large tier) or, without one or when it cannot be written, full text.
+    private struct Write: @unchecked Sendable {
+        let index: Int
+        let tab: String
+        let tree: PieceTree
+        let journal: JournalPlan?
+        let fallbackName: String
+    }
+
+    /// What a large-tier capture writes besides the piece list (PLAN 5 Two tiers).
+    struct JournalPlan: @unchecked Sendable {
+        var record: JournalRecord
+        /// The original is an in-memory source written once now.
+        var writeOriginal: ByteSource?
+        /// File-backed add buffer: fsync it. Otherwise write its bytes `addRange` to `record.add`.
+        var syncAdd: Bool
+        var addRange: Range<Int>
+    }
+
+    /// The journal for `tree`, if it is large and its original can be referenced from the container; nil means a
+    /// full-text snapshot (small buffers, and large files mapped in place because they could not be cloned).
+    /// Main thread; no I/O and no work proportional to the text.
+    private func journalPlan(_ tab: Tab, _ tree: PieceTree, generation gen: UInt64) -> JournalPlan? {
+        guard tree.byteCount >= ByteSource.smallFileLimit else { return nil }
+        let buffers = store.buffers.standardizedFileURL.path
+        func inBuffers(_ path: String?) -> String? {
+            guard let path else { return nil }
+            let u = URL(fileURLWithPath: path).standardizedFileURL
+            return u.deletingLastPathComponent().path == buffers ? u.lastPathComponent : nil
+        }
+        let original = tree.original
+        var originalName: String?
+        var writeOriginal: ByteSource?
+        if original.count == 0 {
+            originalName = nil
+        } else if original.isMapped {
+            guard let name = inBuffers(original.path) else { return nil }     // the user's file, mapped in place
+            originalName = name
+        } else if let s = tab.sessionOriginal, s.source === original {
+            originalName = s.name
+        } else {
+            let name = "\(tab.id).\(gen).orig"
+            tab.sessionOriginal.map { old in ContainerFiles.retire(store.snapshotPath(old.name)) }
+            tab.sessionOriginal = (original, name)
+            originalName = name
+            writeOriginal = original
+        }
+        let add = tree.add
+        let addCount = add.count
+        var addName: String
+        var syncAdd = false
+        var addRange = 0..<0
+        if let name = inBuffers(add.path) {
+            addName = name
+            syncAdd = true
+        } else {
+            if tab.sessionAdd == nil || tab.sessionAdd!.buffer !== add {
+                tab.sessionAdd.map { old in ContainerFiles.retire(store.snapshotPath(old.name)) }
+                tab.sessionAdd = (add, "\(tab.id).\(gen).add", 0)
+            }
+            addName = tab.sessionAdd!.name
+            addRange = tab.sessionAdd!.written..<addCount
+        }
+        let record = JournalRecord(original: originalName, originalLength: original.count, add: addName,
+                                   addLength: addCount, pieces: SessionStore.piecesName(tab: tab.id, revision: gen),
+                                   length: tree.byteCount)
+        return JournalPlan(record: record, writeOriginal: writeOriginal, syncAdd: syncAdd, addRange: addRange)
+    }
+
+    /// Writes a journal (writer queue). Returns nil if a file it references is gone (the caller writes full text
+    /// instead), else the add-buffer length now written to the session's add file (nil inside: file-backed).
+    nonisolated private static func writeJournal(_ plan: JournalPlan, _ tree: PieceTree,
+                                                 store: SessionStore) throws -> Int?? {
+        let j = plan.record
+        if let o = plan.writeOriginal, let name = j.original { try store.writeOriginal(o, name: name) }
+        if let name = j.original, access(store.snapshotPath(name), F_OK) != 0 { return nil }
+        var written: Int?
+        if plan.syncAdd {
+            guard access(store.snapshotPath(j.add), F_OK) == 0 else { return nil }
+            guard tree.add.sync() else { throw SessionStoreError.system(errno) }
+        } else {
+            try store.writeAdd(tree.add, range: plan.addRange, name: j.add)
+            written = plan.addRange.upperBound
+        }
+        try store.writePieces(tree.spans(), addLength: j.addLength, name: j.pieces)
+        return .some(written)
+    }
+
     private func committed(ok: Bool, snapshots: [(tab: String, ref: Tab.SnapshotRef)],
-                           bookmarks: [(tab: String, path: String, data: Data)]) {
+                           bookmarks: [(tab: String, path: String, data: Data)], addWritten: [(tab: String, written: Int)]) {
         guard let wc = window else { return }
         func tab(_ id: String) -> Tab? { wc.tabs.first { $0.id == id } }
         for b in bookmarks { tab(b.tab)?.bookmark = (b.path, b.data) }
         guard ok else { return }
+        for a in addWritten {
+            if let t = tab(a.tab), let s = t.sessionAdd, a.written > s.written { t.sessionAdd!.written = a.written }
+        }
         for s in snapshots {
             // Only the tab's latest capture counts (a newer one may be in flight, or the buffer became clean).
             guard let t = tab(s.tab), t.pendingSnapshot?.name == s.ref.name else { continue }

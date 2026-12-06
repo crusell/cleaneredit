@@ -458,3 +458,71 @@ public struct PieceTree: Sendable {
         return check(root)
     }
 }
+
+/// A run of the document in source coordinates: the persistent form of a piece list (PLAN 5 large tier).
+public struct PieceSpan: Equatable, Sendable {
+    public var source: Piece.Source
+    public var offset: Int
+    public var length: Int
+
+    public init(source: Piece.Source, offset: Int, length: Int) {
+        self.source = source
+        self.offset = offset
+        self.length = length
+    }
+}
+
+extension PieceTree {
+    /// Calls `body` with every piece in document order.
+    public func forEachPiece(_ body: (Piece) -> Void) {
+        func walk(_ n: Node) {
+            if n.isLeaf { n.pieces.forEach(body) } else { n.children.forEach(walk) }
+        }
+        walk(root)
+    }
+
+    /// The document as runs of its sources, adjacent pieces that continue each other merged. A 1 GB file with a
+    /// few edits is a handful of spans, so the hot-exit piece list stays a few KB.
+    public func spans() -> [PieceSpan] {
+        var out: [PieceSpan] = []
+        forEachPiece { p in
+            if var last = out.last, last.source == p.source, last.offset + last.length == p.offset {
+                last.length += p.length
+                out[out.count - 1] = last
+            } else {
+                out.append(PieceSpan(source: p.source, offset: p.offset, length: p.length))
+            }
+        }
+        return out
+    }
+
+    /// A tree from `spans` over `original` and `add` (restoring a hot-exit journal). Original runs are cut on the
+    /// line index's 64 KB grid, so `withNewlineCounts` can use per-chunk counts; add runs never cross an add
+    /// buffer chunk and their newlines are counted now. Original newline counts are computed now for in-memory
+    /// sources and left to the background line index for mapped ones. Nil if a span lies outside its source.
+    public init?(original: ByteSource, add: AddBuffer, spans: [PieceSpan]) {
+        var pieces: [Piece] = []
+        let addChunk = AddBuffer.chunkSize
+        for s in spans {
+            let limit = s.source == .original ? original.count : add.count
+            guard s.length > 0, s.offset >= 0, s.offset + s.length <= limit else { return nil }
+            var o = s.offset
+            let end = s.offset + s.length
+            while o < end {
+                let boundary = s.source == .original
+                    ? (o / Self.maxPieceLength + 1) * Self.maxPieceLength
+                    : min(o + Self.maxPieceLength, (o / addChunk + 1) * addChunk)
+                let n = min(end, boundary) - o
+                let nl = s.source == .add ? countNewlines(add.pointer(at: o), n) : 0
+                pieces.append(Piece(source: s.source, offset: o, length: n, newlines: nl))
+                o += n
+            }
+        }
+        let tree = PieceTree(root: Self.build(pieces), original: original, add: add, newlinesKnown: original.count == 0)
+        if tree.newlinesKnown || original.isMapped {
+            self = tree
+        } else {
+            self = tree.withNewlineCounts(LineIndex.chunkCounts(original, range: 0..<LineIndex.chunkCount(original)))
+        }
+    }
+}

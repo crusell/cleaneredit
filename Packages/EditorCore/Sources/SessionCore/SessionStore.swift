@@ -24,11 +24,14 @@ public struct TabRecord: Codable, Equatable, Sendable {
     public var scrollX: Double
     /// The on-disk file the buffer is based on (as of its last load or save).
     public var fingerprint: FileFingerprint?
+    /// Large-tier storage of an untitled or dirty buffer (PLAN 5), instead of `snapshot`.
+    public var journal: JournalRecord?
 
     public init(id: String, path: String? = nil, bookmark: Data? = nil, encoding: String = "utf8", hasBOM: Bool = false,
                 isReadOnly: Bool = false, isDirty: Bool = false, isMissingOnDisk: Bool = false, snapshot: String? = nil,
                 snapshotLength: Int? = nil, selectionAnchor: Int = 0, selectionHead: Int = 0, scrollAnchor: Int = 0,
-                scrollY: Double = 0, scrollX: Double = 0, fingerprint: FileFingerprint? = nil) {
+                scrollY: Double = 0, scrollX: Double = 0, fingerprint: FileFingerprint? = nil,
+                journal: JournalRecord? = nil) {
         self.id = id
         self.path = path
         self.bookmark = bookmark
@@ -45,6 +48,7 @@ public struct TabRecord: Codable, Equatable, Sendable {
         self.scrollY = scrollY
         self.scrollX = scrollX
         self.fingerprint = fingerprint
+        self.journal = journal
     }
 }
 
@@ -66,6 +70,8 @@ public struct SessionManifest: Codable, Equatable, Sendable {
     }
 
     public var snapshotNames: Set<String> { Set(tabs.compactMap(\.snapshot)) }
+    /// Every file in `buffers/` this manifest needs: text snapshots and large-tier journal files.
+    public var referencedFiles: Set<String> { snapshotNames.union(tabs.flatMap { $0.journal?.files ?? [] }) }
 }
 
 public enum SessionStoreError: Error, Equatable {
@@ -77,8 +83,15 @@ public enum SessionStoreError: Error, Equatable {
 ///
 ///     session.plist        manifest (binary plist envelope: schema version, checksum, payload)
 ///     session.plist.bak    previous generation
-///     buffers/<id>.<rev>.txt   snapshot of an untitled or dirty buffer (plain UTF-8)
+///     buffers/<id>.<rev>.txt   snapshot of a small untitled or dirty buffer (plain UTF-8)
+///     buffers/<id>.<rev>.pieces  piece list of a large one (PLAN 5 large tier, `PieceList`)
+///     buffers/*.orig, *.utf8   originals of large buffers: APFS clones, transcoded text, small originals
+///     buffers/*.add        append-only add buffers of large buffers
 ///     buffers/orphaned/    snapshots no manifest references, kept 7 days for Recover…
+///
+/// The app also keeps the clones, transcoded copies and add buffers of open documents in `buffers/`; the store
+/// deletes those no manifest references at load (before any document opens) and those the app retires once
+/// neither generation references them (`commit(_:retiring:)`).
 ///
 /// Crash safety: every file is written to a temporary name, fsynced and renamed; snapshots before the manifest,
 /// so a manifest never references content that is not on disk. Not thread-safe: one writer queue owns it.
@@ -102,6 +115,10 @@ public final class SessionStore: @unchecked Sendable {
     }
 
     public static func snapshotName(tab: String, revision: UInt64) -> String { "\(tab).\(revision).txt" }
+    public static func piecesName(tab: String, revision: UInt64) -> String { "\(tab).\(revision).pieces" }
+
+    /// Extensions of large-tier data files (store and app); `.pieces` files belong to the store alone.
+    public static let largeFileExtensions: Set<String> = ["orig", "utf8", "add"]
 
     public func snapshotPath(_ name: String) -> String { buffers.appendingPathComponent(name).path }
 
@@ -130,6 +147,11 @@ public final class SessionStore: @unchecked Sendable {
         }
         let keep = chosen?.1.snapshotNames ?? []
         let superseded = fromBackup ? [] : (backup?.1.snapshotNames ?? []).subtracting(keep)
+        // Large-tier files: no document is open yet, so whatever neither generation references is left over.
+        let keepLarge = (chosen?.1.referencedFiles ?? []).union(backup?.1.referencedFiles ?? [])
+        for name in largeTierFiles() where !keepLarge.contains(name) {
+            try? FileManager.default.removeItem(at: buffers.appendingPathComponent(name))
+        }
         for name in snapshotFiles(in: buffers) where !keep.contains(name) {
             let url = buffers.appendingPathComponent(name)
             if superseded.contains(name) {
@@ -149,18 +171,34 @@ public final class SessionStore: @unchecked Sendable {
         }
         purgeOrphans(now: now)
         guard let (data, manifest) = chosen else { return nil }
-        previous = (data, manifest.snapshotNames)
+        previous = (data, manifest.referencedFiles)
         return Loaded(manifest: manifest, fromBackup: fromBackup)
     }
 
-    /// Every referenced snapshot exists with the recorded length.
+    /// Every referenced snapshot exists with the recorded length, and every journal's files exist and are long
+    /// enough.
     func isComplete(_ m: SessionManifest) -> Bool {
+        func size(_ name: String) -> Int? {
+            (try? FileManager.default.attributesOfItem(atPath: snapshotPath(name)))?[.size] as? Int
+        }
         for t in m.tabs {
-            guard let name = t.snapshot else { continue }
-            guard let attrs = try? FileManager.default.attributesOfItem(atPath: snapshotPath(name)),
-                  let size = attrs[.size] as? Int, t.snapshotLength == nil || size == t.snapshotLength else { return false }
+            if let name = t.snapshot {
+                guard let n = size(name), t.snapshotLength == nil || n == t.snapshotLength else { return false }
+            }
+            if let j = t.journal {
+                guard size(j.pieces) != nil, let a = size(j.add), a >= j.addLength else { return false }
+                if let o = j.original { guard size(o) == j.originalLength else { return false } }
+            }
         }
         return true
+    }
+
+    /// `.pieces` and large-tier data files in `buffers/`.
+    private func largeTierFiles() -> [String] {
+        ((try? FileManager.default.contentsOfDirectory(atPath: buffers.path)) ?? []).filter {
+            let ext = ($0 as NSString).pathExtension
+            return ext == "pieces" || Self.largeFileExtensions.contains(ext)
+        }
     }
 
     private func snapshotFiles(in dir: URL) -> [String] {
@@ -193,21 +231,81 @@ public final class SessionStore: @unchecked Sendable {
     }
 
     /// Commits `manifest` as the new generation: the previous one becomes `.bak`, then the manifest is replaced
-    /// atomically. Snapshots referenced by neither generation are deleted afterwards.
-    public func commit(_ manifest: SessionManifest) throws {
+    /// atomically. Snapshots and piece lists referenced by neither generation are deleted afterwards, and so are
+    /// the `retiring` files (large-tier files the app no longer uses) that neither generation references; those
+    /// are returned. The others stay retiring until a later commit.
+    @discardableResult
+    public func commit(_ manifest: SessionManifest, retiring: Set<String> = []) throws -> Set<String> {
         let data = try Self.encode(manifest)
         if let previous { try Self.writeDurably(previous.data, to: backupURL) }
         try Self.writeDurably(data, to: manifestURL)
-        let refs = manifest.snapshotNames
+        let refs = manifest.referencedFiles
         let keep = refs.union(previous?.refs ?? [])
-        for name in snapshotFiles(in: buffers) where !keep.contains(name) {
+        let files = (try? FileManager.default.contentsOfDirectory(atPath: buffers.path)) ?? []
+        for name in files where (name.hasSuffix(".txt") || name.hasSuffix(".pieces")) && !keep.contains(name) {
             unlink(snapshotPath(name))
         }
+        var deleted: Set<String> = []
+        for name in retiring where !keep.contains(name) {
+            if unlink(snapshotPath(name)) == 0 || errno == ENOENT { deleted.insert(name) }
+        }
         previous = (data, refs)
+        return deleted
+    }
+
+    // MARK: Large tier (PLAN 5)
+
+    /// Writes a piece list (temp name, fsync, rename).
+    public func writePieces(_ spans: [PieceSpan], addLength: Int, name: String) throws {
+        try Self.writeDurably(Data(PieceList.encode(spans, addLength: addLength)), to: buffers.appendingPathComponent(name),
+                              syncDirectory: false)
+    }
+
+    /// Writes the add-buffer bytes `range` into `buffers/<name>` at the same offsets and fsyncs it (an in-memory
+    /// add buffer whose document became large: only new bytes are written each time).
+    public func writeAdd(_ add: AddBuffer, range: Range<Int>, name: String) throws {
+        let fd = open(snapshotPath(name), O_WRONLY | O_CREAT | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { throw SessionStoreError.system(errno) }
+        defer { close(fd) }
+        var failed: Int32 = 0
+        var at = range.lowerBound
+        add.forEachRun(in: range) { run in
+            var done = 0
+            while failed == 0, done < run.count {
+                let n = pwrite(fd, run.baseAddress! + done, run.count - done, off_t(at + done))
+                if n < 0 { if errno != EINTR { failed = errno }; continue }
+                done += n
+            }
+            at += run.count
+        }
+        if failed != 0 { throw SessionStoreError.system(failed) }
+        guard fsync(fd) == 0 else { throw SessionStoreError.system(errno) }
+    }
+
+    /// Writes an in-memory original (at most `ByteSource.smallFileLimit`) once, as `buffers/<name>`.
+    public func writeOriginal(_ source: ByteSource, name: String) throws {
+        try Self.writeDurably(Data(source.bytes), to: buffers.appendingPathComponent(name), syncDirectory: false)
+    }
+
+    /// Rebuilds a journaled buffer: maps the original and the add buffer (file-backed from now on, appending after
+    /// `addLength`) and the piece list. `pendingIndex` is a mapped original whose line index is still to be built.
+    public func restoreJournal(_ j: JournalRecord) throws -> (tree: PieceTree, pendingIndex: ByteSource?) {
+        do {
+            let original = try j.original.map { try ByteSource(path: snapshotPath($0)) } ?? ByteSource(bytes: [UInt8]())
+            guard original.count == j.originalLength,
+                  let data = FileManager.default.contents(atPath: snapshotPath(j.pieces)),
+                  let list = PieceList.decode(Array(data)), list.addLength == j.addLength else { throw SessionStoreError.encoding }
+            let add = try AddBuffer(path: snapshotPath(j.add), validLength: j.addLength)
+            guard let tree = PieceTree(original: original, add: add, spans: list.spans), tree.byteCount == j.length
+            else { throw SessionStoreError.encoding }
+            return (tree, tree.newlinesKnown ? nil : original)
+        } catch let e as SystemError {
+            throw SessionStoreError.system(e.code)
+        }
     }
 
     /// Temp file, write, fsync, rename, fsync the directory (so the rename survives power loss).
-    static func writeDurably(_ data: Data, to url: URL) throws {
+    static func writeDurably(_ data: Data, to url: URL, syncDirectory: Bool = true) throws {
         let tmp = url.path + ".tmp"
         let fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0o600)
         guard fd >= 0 else { throw SessionStoreError.system(errno) }
@@ -226,6 +324,7 @@ public final class SessionStore: @unchecked Sendable {
             unlink(tmp)
             throw SessionStoreError.system(ok ? errno : e)
         }
+        guard syncDirectory else { return }
         let dfd = open(url.deletingLastPathComponent().path, O_RDONLY | O_CLOEXEC)
         if dfd >= 0 { fsync(dfd); close(dfd) }
     }
@@ -243,7 +342,7 @@ public final class SessionStore: @unchecked Sendable {
     }
 
     /// Nil if the data is not a manifest of this schema or the checksum does not match.
-    static func decode(_ data: Data) -> SessionManifest? {
+    public static func decode(_ data: Data) -> SessionManifest? {
         guard let env = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
               env["schema"] as? Int == SessionManifest.schemaVersion,
               let payload = env["payload"] as? Data,

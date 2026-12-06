@@ -20,8 +20,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         if LaunchMode.current == .hotExitDrive, CommandLine.arguments.contains("--session-reset"), let root = SessionPaths.root {
             try? FileManager.default.removeItem(at: root)
         }
-        // Before files arrive, or it would delete the clones of files opened at launch.
-        Document.cleanUpBuffers()
+        // Before files arrive, or it would delete the clones of files opened at launch. With a session, loading it
+        // does this and keeps the files its large-tier journals need.
+        if !LaunchMode.current.usesSession { Document.cleanUpBuffers() }
         // Created before files arrive: `application(_:open:)` runs before didFinishLaunching.
         switch LaunchMode.current {
         case .bench: bench = Bench(app: self)

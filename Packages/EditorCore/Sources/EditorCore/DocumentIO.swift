@@ -19,6 +19,8 @@ public enum DocumentIOError: Error, Equatable, Sendable {
     case undecodable(TextEncoding)
     /// The text has a character the target encoding cannot represent, at this UTF-8 byte offset.
     case unrepresentable(byteOffset: Int)
+    /// The progress callback stopped the load.
+    case cancelled
 }
 
 /// Reading and writing documents in their encoding (PLAN 3.2, 3.9). Bytes only; no Foundation.
@@ -28,8 +30,13 @@ public enum DocumentIO {
     /// Loads `path`. UTF-8 files are mapped or read as they are (a BOM is dropped from the text and remembered).
     /// Other encodings are transcoded: into memory below `ByteSource.smallFileLimit`, else into a file in
     /// `scratchDirectory` that is then mapped. `encoding` forces an encoding (reopen with encoding).
-    public static func load(path: String, encoding forced: TextEncoding? = nil,
-                            scratchDirectory: String? = nil) throws(DocumentIOError) -> LoadedText {
+    ///
+    /// `add` is the add buffer for the tree (a file-backed one for large documents). `progress` is called with the
+    /// fraction done while a large file is transcoded (PLAN 3.9: streamed, with progress); returning false cancels
+    /// the load with `DocumentIOError.cancelled`.
+    public static func load(path: String, encoding forced: TextEncoding? = nil, scratchDirectory: String? = nil,
+                            add: AddBuffer? = nil,
+                            progress: ((Double) -> Bool)? = nil) throws(DocumentIOError) -> LoadedText {
         let src: ByteSource
         do { src = try ByteSource(path: path) } catch { throw .system(error) }
         let all = src.bytes
@@ -48,7 +55,7 @@ public enum DocumentIO {
         var pending: ByteSource?
         var transcoded: String?
         if info.encoding == .utf8 {
-            (tree, pending) = makeTree(src)
+            (tree, pending) = makeTree(src, add: add)
             if bomLength > 0 { tree = tree.deleting(0..<bomLength) }
         } else {
             let body = UnsafeRawBufferPointer(rebasing: all[bomLength...])
@@ -72,6 +79,7 @@ public enum DocumentIO {
                         decoder.decode(UnsafeRawBufferPointer(rebasing: body[off..<(off + n)]), into: &out)
                         try writeAll(fd, out)
                         off += n
+                        if let progress, !progress(Double(off) / Double(body.count)) { throw DocumentIOError.cancelled }
                     }
                     out.removeAll(keepingCapacity: true)
                     do { try decoder.finish(into: &out) } catch { throw DocumentIOError.undecodable(info.encoding) }
@@ -79,7 +87,7 @@ public enum DocumentIO {
                     fdOpen = false
                     close(fd)
                     let utf8 = try ByteSource(path: dst)
-                    (tree, pending) = makeTree(utf8)
+                    (tree, pending) = makeTree(utf8, add: add)
                     transcoded = dst
                 } catch {
                     if fdOpen { close(fd) }
@@ -104,18 +112,36 @@ public enum DocumentIO {
     }
 
     /// A mapped source is indexed later in the background; a small one is indexed now.
-    private static func makeTree(_ src: ByteSource) -> (PieceTree, pending: ByteSource?) {
-        src.isMapped ? (PieceTree(original: src), src) : (PieceTree(indexing: src), nil)
+    private static func makeTree(_ src: ByteSource, add: AddBuffer? = nil) -> (PieceTree, pending: ByteSource?) {
+        let add = add ?? AddBuffer()
+        return src.isMapped ? (PieceTree(original: src, add: add), src)
+            : (PieceTree(original: src, add: add,
+                         chunkNewlines: LineIndex.chunkCounts(src, range: 0..<LineIndex.chunkCount(src))), nil)
+    }
+
+    /// True if loading `path` as `encoding` (or the detected encoding) means transcoding a large file, which
+    /// takes seconds per GB: the caller loads it in the background with progress (PLAN 3.9).
+    public static func needsLongTranscode(path: String, encoding forced: TextEncoding? = nil) -> Bool {
+        guard let src = try? ByteSource(path: path), src.count >= ByteSource.smallFileLimit else { return false }
+        if let forced { return forced != .utf8 }
+        let sample = UnsafeRawBufferPointer(rebasing: src.bytes.prefix(EncodingDetector.sampleSize))
+        return EncodingDetector.detect(sample, totalCount: src.count).info.encoding != .utf8
     }
 
     /// Writes `tree` encoded as `info` to a new file at `path` (created or truncated) and fsyncs it. The atomic
     /// replace of the user's file is the caller's job (itemReplacementDirectory + replaceItemAt, PLAN 3.2).
-    /// Nothing is left at `path` on failure.
-    public static func write(_ tree: PieceTree, as info: EncodingInfo, toPath path: String) throws(DocumentIOError) {
+    /// Streamed: about 1 MB is buffered at a time, whatever the document size. `progress` gets the fraction of
+    /// the text written. Nothing is left at `path` on failure.
+    public static func write(_ tree: PieceTree, as info: EncodingInfo, toPath path: String,
+                             progress: ((Double) -> Void)? = nil) throws(DocumentIOError) {
         let fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0o644)
         guard fd >= 0 else { throw .system(.current) }
+        let total = Double(max(1, tree.byteCount))
         do throws(DocumentIOError) {
-            try encode(tree, as: info) { bytes throws(DocumentIOError) in try writeAll(fd, bytes) }
+            try encode(tree, as: info) { bytes, done throws(DocumentIOError) in
+                try writeAll(fd, bytes)
+                progress?(Double(done) / total)
+            }
             guard fsync(fd) == 0 else { throw DocumentIOError.system(.current) }
         } catch {
             close(fd)
@@ -128,7 +154,7 @@ public enum DocumentIO {
     /// The encoded bytes of `tree` (tests and small documents).
     public static func encodedBytes(_ tree: PieceTree, as info: EncodingInfo) throws(DocumentIOError) -> [UInt8] {
         var all: [UInt8] = []
-        try encode(tree, as: info) { bytes throws(DocumentIOError) in all.append(contentsOf: bytes) }
+        try encode(tree, as: info) { bytes, _ throws(DocumentIOError) in all.append(contentsOf: bytes) }
         return all
     }
 
@@ -136,7 +162,7 @@ public enum DocumentIO {
     public static func firstUnrepresentable(_ tree: PieceTree, in encoding: TextEncoding) -> Int? {
         guard encoding != .utf8 else { return nil }
         do {
-            try encode(tree, as: EncodingInfo(encoding)) { _ throws(DocumentIOError) in }
+            try encode(tree, as: EncodingInfo(encoding)) { _, _ throws(DocumentIOError) in }
             return nil
         } catch {
             if case .unrepresentable(let o) = error { return o }
@@ -144,18 +170,20 @@ public enum DocumentIO {
         }
     }
 
-    /// Streams the encoded bytes of `tree` to `sink` in batches of about 1 MB.
+    /// Streams the encoded bytes of `tree` to `sink` in batches of about 1 MB, with the text bytes done so far.
     static func encode(_ tree: PieceTree, as info: EncodingInfo,
-                       _ sink: ([UInt8]) throws(DocumentIOError) -> Void) throws(DocumentIOError) {
+                       _ sink: ([UInt8], Int) throws(DocumentIOError) -> Void) throws(DocumentIOError) {
         var out: [UInt8] = info.hasBOM ? info.encoding.bom : []
         out.reserveCapacity(streamChunk * 2 + 16)
         var encoder = info.encoding == .utf8 ? nil : TextEncoder(info.encoding)
         var failure: DocumentIOError?
+        var done = 0
         tree.forEachChunk(in: 0..<tree.byteCount) { chunk in
             do {
                 if encoder != nil { try encoder!.encode(chunk, into: &out) } else { out.append(contentsOf: chunk) }
+                done += chunk.count
                 if out.count >= streamChunk {
-                    try sink(out)
+                    try sink(out, done)
                     out.removeAll(keepingCapacity: true)
                 }
             } catch let e as EncodingError {
@@ -172,7 +200,7 @@ public enum DocumentIO {
         }
         if let failure { throw failure }
         do { try encoder?.finish(into: &out) } catch { throw .unrepresentable(byteOffset: error.byteOffset) }
-        if !out.isEmpty { try sink(out) }
+        if !out.isEmpty { try sink(out, done) }
     }
 
     static func writeAll(_ fd: Int32, _ bytes: [UInt8]) throws(DocumentIOError) {
