@@ -106,6 +106,21 @@ private func record(_ store: SessionStore, id: String, rev: UInt64, _ s: String,
         #expect(!FileManager.default.fileExists(atPath: dir.appendingPathComponent("session.plist.tmp").path))
     }
 
+    /// Two crashes in a row can leave orphans with the same name (generations restart from the last commit):
+    /// the earlier one is kept.
+    @Test func orphanWithTheSameNameIsNotOverwritten() throws {
+        let dir = tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = try SessionStore(directory: dir)
+        try store.commit(SessionManifest(generation: 1, tabs: [try record(store, id: "a", rev: 1, "one")]))
+        _ = try record(store, id: "a", rev: 2, "first crash")
+        _ = try SessionStore(directory: dir).load()
+        _ = try record(store, id: "a", rev: 2, "second crash")
+        let reopened = try SessionStore(directory: dir)
+        _ = reopened.load()
+        #expect(Set(reopened.orphans().map { text($0.path) }) == ["first crash", "second crash"])
+    }
+
     @Test func commitDeletesSnapshotsNoGenerationReferences() throws {
         let dir = tempDir()
         defer { try? FileManager.default.removeItem(at: dir) }

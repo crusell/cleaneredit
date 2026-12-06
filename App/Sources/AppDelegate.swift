@@ -67,12 +67,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     /// Hot exit: quitting never asks; the session (with unsaved text) is written synchronously (PLAN 5).
-    /// Without a session (measurement runs, hosted tests) unsaved changes are asked about as before.
+    /// Without a session (measurement runs, hosted tests), or if it could not be written, unsaved changes are
+    /// asked about as before.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        if let session {
-            session.flush(wait: true)
-            return .terminateNow
-        }
+        if let session, session.flush(wait: true) { return .terminateNow }
         return (mainWindow?.confirmCloseAll() ?? true) ? .terminateNow : .terminateCancel
     }
 
@@ -90,11 +88,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         let loaded = session.load()
         let center = NotificationCenter.default
         center.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.session?.flush() }
+            MainActor.assumeIsolated { _ = self?.session?.flush() }
         }
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.willSleepNotification, object: nil,
                                                           queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.session?.flush(wait: true) }
+            MainActor.assumeIsolated { _ = self?.session?.flush(wait: true) }
         }
         guard let m = loaded?.manifest, !m.tabs.isEmpty else { return }
         guard let wc = ensureWindow(frame: m.windowFrame.map(NSRectFromString)) else { return }
@@ -126,7 +124,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             wc.add(Tab(document: Document(untitled: text.tree)), activate: true, at: wc.tabs.count)
             recovered.append(url)
         }
-        session.flush(wait: true)
+        guard session.flush(wait: true) else { return }
         session.store.removeOrphans(recovered)
     }
 
@@ -147,7 +145,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         }
         wc.editorView.onFirstPresent = { [weak self] _ in self?.afterFirstFrame() }
         wc.onClose = { [weak self, weak wc] in if self?.mainWindow === wc { self?.mainWindow = nil } }
-        if let frame, frame.width > 0, frame.height > 0 { wc.window?.setFrame(frame, display: false) }
+        // Only on a connected screen: a frame from a display that is gone would put the window off screen.
+        if let frame, frame.width > 0, frame.height > 0, NSScreen.screens.contains(where: { $0.visibleFrame.intersects(frame) }) {
+            wc.window?.setFrame(frame, display: false)
+        }
         wc.session = session
         session?.window = wc
         mainWindow = wc

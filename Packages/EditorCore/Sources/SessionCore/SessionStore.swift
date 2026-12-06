@@ -135,7 +135,12 @@ public final class SessionStore: @unchecked Sendable {
             if superseded.contains(name) {
                 try? FileManager.default.removeItem(at: url)
             } else {
-                let dst = orphaned.appendingPathComponent(name)
+                // Generations restart from the last committed manifest after a crash, so an earlier orphan may
+                // have the same name; it must not be overwritten.
+                var dst = orphaned.appendingPathComponent(name)
+                if FileManager.default.fileExists(atPath: dst.path) {
+                    dst = orphaned.appendingPathComponent("\(name.dropLast(4)).\(UUID().uuidString).txt")
+                }
                 if rename(url.path, dst.path) == 0 {
                     // The 7 days count from when it became an orphan.
                     try? FileManager.default.setAttributes([.modificationDate: now], ofItemAtPath: dst.path)

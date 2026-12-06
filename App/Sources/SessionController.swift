@@ -59,8 +59,10 @@ final class SessionController {
         if remaining > 0 { schedule(after: remaining) } else { flush() }
     }
 
-    /// Captures the session now. `wait` blocks until it is on disk (quit, sleep).
-    func flush(wait: Bool = false) {
+    /// Captures the session now. `wait` blocks until it is on disk (quit, sleep) and returns whether the write
+    /// succeeded; without `wait` it returns true.
+    @discardableResult
+    func flush(wait: Bool = false) -> Bool {
         timer?.cancel()
         timer = nil
         firstChange = nil
@@ -124,7 +126,7 @@ final class SessionController {
         Perf.signposter.endInterval("session capture", state)
 
         let store = self.store
-        let job: @Sendable () -> Void = { [weak self, manifest, writes, needBookmarks, newSnapshots] in
+        let job: @Sendable () -> Bool = { [weak self, manifest, writes, needBookmarks, newSnapshots] in
             let t0 = Perf.now()
             var m = manifest
             var made: [(tab: String, path: String, data: Data)] = []
@@ -144,15 +146,19 @@ final class SessionController {
             }
             let writeMs = Perf.ms(Perf.now() - t0)
             let written = writes.count
+            let succeeded = ok
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     guard let self else { return }
-                    self.committed(ok: ok, snapshots: newSnapshots, bookmarks: made)
-                    self.onCommit?(gen, mainMs, writeMs, written, ok)
+                    self.committed(ok: succeeded, snapshots: newSnapshots, bookmarks: made)
+                    self.onCommit?(gen, mainMs, writeMs, written, succeeded)
                 }
             }
+            return succeeded
         }
-        if wait { queue.sync(execute: job) } else { queue.async(execute: job) }
+        if wait { return queue.sync(execute: job) }
+        queue.async { _ = job() }
+        return true
     }
 
     private func committed(ok: Bool, snapshots: [(tab: String, ref: Tab.SnapshotRef)],

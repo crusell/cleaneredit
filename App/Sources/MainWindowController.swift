@@ -64,8 +64,12 @@ final class Tab {
         if let r = record {
             let (doc, bm) = try Document.restore(r, snapshotPath: snapshotPath)
             d = doc
-            let n = d.tree.byteCount
-            d.buffer.selection = Selection(anchor: min(max(0, r.selectionAnchor), n), head: min(max(0, r.selectionHead), n))
+            // The recorded selection holds only for the same text (a snapshot, or the file unchanged on disk);
+            // in other text its byte offsets could fall inside a character.
+            if d.baseFingerprint == r.fingerprint {
+                let n = d.tree.byteCount
+                d.buffer.selection = Selection(anchor: min(max(0, r.selectionAnchor), n), head: min(max(0, r.selectionHead), n))
+            }
             if let bm, let path = d.url?.path { bookmark = (path, bm) }
             record = nil
         } else {
