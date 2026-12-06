@@ -28,6 +28,8 @@ final class FindInFilesView: NSView, NSTableViewDataSource, NSTableViewDelegate,
     /// First row of each file's header; rows of file k are `rowStarts[k] ..< rowStarts[k] + 1 + matches`.
     private var rowStarts: [Int] = []
     private var rowCount = 0
+    /// Matches in `results` (each file has one header row plus a row per match).
+    var matchCount: Int { rowCount - results.count }
     private var previews: [Int: NSAttributedString] = [:]
     private var pendingPreviews: Set<Int> = []
     private(set) var generation = 0
@@ -197,7 +199,7 @@ final class FindInFilesView: NSView, NSTableViewDataSource, NSTableViewDelegate,
             results.append(m)
         }
         table.insertRows(at: IndexSet(first..<rowCount), withAnimation: [])
-        if isSearching { status.stringValue = "\(results.reduce(0) { $0 + $1.ranges.count })+ matches…" }
+        if isSearching { status.stringValue = "\(matchCount)+ matches…" }
     }
 
     /// The file and match (nil for the header) of `row`.

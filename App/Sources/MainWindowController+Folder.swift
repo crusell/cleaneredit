@@ -73,10 +73,7 @@ extension MainWindowController {
         sidebar.onNewFile = { [weak self] dir in self?.newFile(in: dir) }
         sidebar.onRename = { [weak self] path in self?.rename(path) }
         sidebar.onTrash = { [weak self] paths in self?.trash(paths) }
-        sidebar.onReveal = { [weak self] paths in
-            guard let f = self?.folder else { return }
-            NSWorkspace.shared.activateFileViewerSelecting(paths.map(f.absoluteURL))
-        }
+        sidebar.onReveal = { [weak self] paths in self?.reveal(paths) }
     }
 
     // MARK: File operations (off the main thread; coordinated, so open documents follow moves and deletions)
@@ -168,11 +165,17 @@ extension MainWindowController {
     }
 
     @objc func revealInFinder(_ sender: Any?) {
-        if let f = folder, isSidebarVisible, !sidebar.selectedPaths.isEmpty {
-            NSWorkspace.shared.activateFileViewerSelecting(sidebar.selectedPaths.map(f.absoluteURL))
+        let paths = isSidebarVisible ? sidebar.selectedPaths : []
+        if folder != nil, !paths.isEmpty {
+            reveal(paths)
         } else if let url = activeDocument?.url {
             NSWorkspace.shared.activateFileViewerSelecting([url])
         }
+    }
+
+    private func reveal(_ paths: [String]) {
+        guard let f = folder else { return }
+        NSWorkspace.shared.activateFileViewerSelecting(paths.map(f.absoluteURL))
     }
 
     /// A name prompt. Nil when cancelled, empty, or not a plain file name.
@@ -271,7 +274,7 @@ extension MainWindowController {
             return
         }
         let files = view.results.indices.map { view.relativePath(ofResult: $0) }
-        let total = view.results.reduce(0) { $0 + $1.ranges.count }
+        let total = view.matchCount
         let alert = NSAlert()
         alert.messageText = "Replace \(total) match\(total == 1 ? "" : "es") in \(files.count) file\(files.count == 1 ? "" : "s")?"
         alert.informativeText = "Each file opens in a tab with the replacements as unsaved changes (one undo step per file). Nothing is saved until you save."

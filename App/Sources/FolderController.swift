@@ -193,7 +193,7 @@ final class FolderController {
                 var out: [Entry] = []
                 for u in urls {
                     let name = u.lastPathComponent
-                    let isDir = (try? u.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+                    let isDir = u.isDirectory
                     if isDir ? name.hasPrefix(".") : name == ".DS_Store" { continue }
                     if excludes.isIgnored(rel.isEmpty ? name : rel + "/" + name, isDirectory: isDir) { continue }
                     out.append(Entry(name: name, isDirectory: isDir))
@@ -205,6 +205,11 @@ final class FolderController {
             DispatchQueue.main.async { MainActor.assumeIsolated { done(entries) } }
         }
     }
+}
+
+extension URL {
+    /// Whether the item at this URL is a directory (false when it cannot be read).
+    var isDirectory: Bool { (try? resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true }
 }
 
 /// FSEvents callback (on the folder queue; not main-actor isolated): hands paths and flags to the stream's sink.

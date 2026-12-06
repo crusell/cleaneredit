@@ -70,7 +70,7 @@ final class Bench {
         }
         busy = true
         let url = queue.removeFirst()
-        if (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true { return measureFolder(url) }
+        if url.isDirectory { return measureFolder(url) }
         let t0 = Perf.now()
         let signpost = Perf.signposter.beginInterval("OpenToFirstPaint")
         var tabRef: Tab?

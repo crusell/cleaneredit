@@ -198,8 +198,8 @@ final class SidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate,
 
     /// Return opens the selected files.
     override func keyDown(with event: NSEvent) {
-        if event.keyCode == 36 || event.keyCode == 76, let folder {
-            for n in selectedNodes() where !n.isDirectory { onOpen?(folder.absoluteURL(n.path)) }
+        if event.keyCode == 36 || event.keyCode == 76 {
+            openSelected(nil)
         } else {
             super.keyDown(with: event)
         }
@@ -240,8 +240,8 @@ final class SidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate,
 
     @objc private func newFile(_ sender: Any?) { onNewFile?(targetDirectory) }
     @objc private func rename(_ sender: Any?) { if let n = selectedNodes().first { onRename?(n.path) } }
-    @objc private func trash(_ sender: Any?) { onTrash?(selectedNodes().map(\.path)) }
-    @objc private func reveal(_ sender: Any?) { onReveal?(selectedNodes().map(\.path)) }
+    @objc private func trash(_ sender: Any?) { onTrash?(selectedPaths) }
+    @objc private func reveal(_ sender: Any?) { onReveal?(selectedPaths) }
 
     /// Selected paths, for the menu commands.
     var selectedPaths: [String] { selectedNodes().map(\.path) }

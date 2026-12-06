@@ -194,7 +194,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     /// files open as tabs. Only the last file is loaded now; the others load when first activated (PLAN 3.10).
     func open(_ urls: [URL]) {
         guard !urls.isEmpty, let wc = ensureWindow() else { return }
-        let folders = urls.filter { (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true }
+        let folders = urls.filter(\.isDirectory)
         if let f = folders.last { wc.openFolder(f) }
         wc.open(urls.filter { u in !folders.contains(u) })
         wc.window?.makeKeyAndOrderFront(nil)
