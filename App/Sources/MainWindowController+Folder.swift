@@ -33,6 +33,7 @@ extension MainWindowController {
         sidebar.show(f)
         setSidebarVisible(true)
         f.start()
+        updatePreview()
         refresh()
     }
 
@@ -43,6 +44,7 @@ extension MainWindowController {
         if let t = findResultsTab, let i = tabs.firstIndex(where: { $0 === t }) { closeTab(at: i) }
         f.close()
         folder = nil
+        updatePreview()
         sidebar.show(nil)
         setSidebarVisible(false)
         if tabs.isEmpty, sender != nil { window?.close() }
