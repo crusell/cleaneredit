@@ -29,7 +29,7 @@ final class Bench {
         let t0 = Perf.now()
         Report.emit("config", ["screenLocked": screenLocked, "renderTarget": EditorView.renderOffscreen ? "offscreen" : "layer",
                                "frameMetric": EditorView.renderOffscreen ? "GPU completion" : "present",
-                               "shaderCompileMs": Renderer.shared.map { _ in Renderer.shaderCompileMs } ?? -1,
+                               "shaderLoadMs": Renderer.shared.map { _ in Renderer.shaderLoadMs } ?? -1,
                                "cores": ProcessInfoLite.activeCores])
         let empty = app.openUntitled { [weak self] presented in
             let processStart = Bench.processStartUptime()

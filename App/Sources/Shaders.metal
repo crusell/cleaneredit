@@ -1,7 +1,4 @@
-/// Shader source, compiled at runtime with `MTLDevice.makeLibrary(source:)`.
-/// Xcode 27's Metal Toolchain is a separate download that is not installed on the build machine, so no
-/// precompiled .metallib (see docs/phases/phase-0.md, deviations). Metal caches the compiled result.
-let shaderSource = #"""
+// Compiled by Xcode into default.metallib at build time (Metal Toolchain), loaded with makeDefaultLibrary().
 #include <metal_stdlib>
 using namespace metal;
 
@@ -48,4 +45,3 @@ fragment float4 quad_fragment(VOut in [[stage_in]],
     }
     return float4(in.color.rgb * in.color.a, in.color.a);
 }
-"""#

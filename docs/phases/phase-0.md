@@ -54,6 +54,9 @@ Phase 0; PLAN makes them release blockers, and Phase 3 owns the large-file budge
   Release, used by `measure.sh` and `spikes.sh`, keeps it on.
 - **Long-line segments are 4 KB** (`EditorView.segmentBytes`), smaller than the 16 KB PLAN 3.4 uses as the
   segmentation threshold; it keeps per-frame shaping small in the 500 MB single-line file.
+- **Shaders were compiled at runtime** (`MTLDevice.makeLibrary(source:)` from a Swift string) because Xcode 27's
+  Metal Toolchain was not installed. *Resolved in Phase 1:* the toolchain is installed, `App/Sources/Shaders.metal`
+  is compiled by Xcode into `default.metallib` and loaded with `makeDefaultLibrary()`.
 - **Bench runs offscreen when the screen is locked** (no composition, no present timestamps). Frame metric is then GPU
   completion time; `--offscreen` forces it.
 - **Sparkle spike stops at "update found"**: the test appcast's enclosure is a placeholder. A real update needs an
