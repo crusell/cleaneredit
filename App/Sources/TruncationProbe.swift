@@ -78,7 +78,8 @@ final class TruncationProbe {
             }
             fields["ok"] = true
             Report.emit("probeDone", fields)
-            NSApp.terminate(nil)
+            // A damaged buffer stays unsaved, and quitting without a session would ask to discard it: exit instead.
+            exit(0)
         }
     }
 

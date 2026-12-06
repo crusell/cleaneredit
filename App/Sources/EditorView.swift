@@ -53,8 +53,9 @@ final class EditorView: NSView {
 
     /// Lines longer than this are cut into segments; only segments under the visible columns are shaped.
     /// PLAN 3.4 says 16 KB; Phase 0 measured ~9.6 ms CPU to shape one 16 KB segment (over the 8.3 ms frame),
-    /// so segments are 4 KB (see docs/phases/phase-0.md).
-    static let segmentBytes = 4 * 1024
+    /// so segments were 4 KB; Phase 3 measured 1 KB to bring keystroke p99 in a 500 MB line from ~9 ms to
+    /// ~2.5 ms (caret x and reshaping are linear in the segment; see docs/phases/phase-3.md).
+    static let segmentBytes = 1024
     static let textInset: CGFloat = 8
     /// Measurement only: render into an offscreen texture and drive scrolling with a timer, for runs where the
     /// window cannot be composited (locked screen). Normal use always presents to the layer.
