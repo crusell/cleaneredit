@@ -1,31 +1,76 @@
 import AppKit
 import EditorCore
+import SessionCore
 
-/// A tab: a document, or only its URL until first activated (PLAN 3.10: lazy tab loading).
+/// A tab: a document, or only its URL (or session record) until first activated (PLAN 3.10, 3.12: lazy loading).
 @MainActor
 final class Tab {
+    /// Stable across sessions; names the tab's snapshot files.
+    let id: String
     private(set) var document: Document?
     private let pendingURL: URL?
+    /// Restored from the session manifest and not loaded yet.
+    private(set) var record: TabRecord?
+    private let snapshotPath: String?
     var viewState = EditorView.ViewState()
+    /// Security-scoped bookmark of the document's file and the path it was made for (PLAN 4 File access).
+    var bookmark: (path: String, data: Data)?
+    /// The snapshot in the last committed session generation, if the buffer has unsaved text (PLAN 5).
+    var snapshot: SnapshotRef?
+    /// Captured and being written; becomes `snapshot` once its generation is committed.
+    var pendingSnapshot: SnapshotRef?
+
+    struct SnapshotRef: Sendable {
+        let name: String
+        let length: Int
+        /// Buffer version it holds; a newer version needs a new snapshot.
+        let version: Int
+    }
 
     init(document: Document) {
+        id = UUID().uuidString
         self.document = document
         pendingURL = nil
+        snapshotPath = nil
     }
 
     init(url: URL) {
+        id = UUID().uuidString
         document = nil
         pendingURL = url
+        snapshotPath = nil
+    }
+
+    /// A tab from the session manifest; `store` locates its snapshot.
+    init(record r: TabRecord, store: SessionStore) {
+        id = r.id
+        record = r
+        pendingURL = r.path.map { URL(fileURLWithPath: $0) }
+        snapshotPath = r.snapshot.map(store.snapshotPath)
+        viewState = EditorView.ViewState(anchor: r.scrollAnchor, yOffset: r.scrollY, scrollX: r.scrollX)
+        if let b = r.bookmark, let p = r.path { bookmark = (p, b) }
+        // A restored buffer starts at version 0, so this snapshot stays valid until the first edit.
+        if let name = r.snapshot { snapshot = SnapshotRef(name: name, length: r.snapshotLength ?? 0, version: 0) }
     }
 
     var url: URL? { document?.url ?? pendingURL }
     var title: String { document?.displayName ?? pendingURL?.lastPathComponent ?? "Untitled" }
-    var isDirty: Bool { document?.isDirty ?? false }
+    var isDirty: Bool { document?.isDirty ?? record?.isDirty ?? false }
     var isLoaded: Bool { document != nil }
 
     func load() throws -> Document {
         if let document { return document }
-        let d = try Document(url: pendingURL!)
+        let d: Document
+        if let r = record {
+            let (doc, bm) = try Document.restore(r, snapshotPath: snapshotPath)
+            d = doc
+            let n = d.tree.byteCount
+            d.buffer.selection = Selection(anchor: min(max(0, r.selectionAnchor), n), head: min(max(0, r.selectionHead), n))
+            if let bm, let path = d.url?.path { bookmark = (path, bm) }
+            record = nil
+        } else {
+            d = try Document(url: pendingURL!)
+        }
         document = d
         return d
     }
@@ -50,6 +95,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     private var recountWork: DispatchWorkItem?
     private var countedVersion = -1
     var onClose: (() -> Void)?
+    /// Hot exit (PLAN 5): told about every change to tabs, text, selection, scroll and the window frame.
+    weak var session: SessionController?
 
     var activeTab: Tab? { activeIndex.map { tabs[$0] } }
     var activeDocument: Document? { activeTab?.document }
@@ -86,6 +133,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         tabBar.onClose = { [weak self] i in self?.closeTab(at: i) }
         tabBar.onMove = { [weak self] from, to in self?.moveTab(from: from, to: to) }
         editorView.onStateChange = { [weak self] in self?.editorStateChanged() }
+        editorView.onViewportChange = { [weak self] in self?.session?.noteChange() }
         findBar.onChange = { [weak self] in self?.searchChanged() }
         findBar.onFind = { [weak self] forward in self?.find(forward: forward) }
         findBar.onClose = { [weak self] in self?.closeFindBar(nil) }
@@ -167,6 +215,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         refresh()
         if window?.firstResponder !== findBar.field.currentEditor() { window?.makeFirstResponder(editorView) }
         if doc.hasExternalConflict { askAboutConflict(doc) }
+        session?.flush()            // PLAN 5: also on tab switch
     }
 
     func moveTab(from: Int, to: Int) {
@@ -185,8 +234,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         // confirmDiscard activates a dirty background tab; closing it returns to the tab that was active.
         let previous = activeTab
         guard confirmDiscard(tab) else { return false }
+        // A restored tab that failed to load was already removed by activate.
+        guard let at = tabs.firstIndex(where: { $0 === tab }) else { refresh(); return true }
         tab.close()
-        tabs.remove(at: i)
+        tabs.remove(at: at)
         if tabs.isEmpty {
             activeIndex = nil
             editorView.setDocument(placeholder, state: .init())
@@ -194,12 +245,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             return true
         }
         if let a = activeIndex {
-            if a == i {
+            if a == at {
                 activeIndex = nil
                 let back = previous.flatMap { p in p === tab ? nil : tabs.firstIndex { $0 === p } }
-                activate(back ?? min(i, tabs.count - 1))
+                activate(back ?? min(at, tabs.count - 1))
             }
-            else if a > i { activeIndex = a - 1 }
+            else if a > at { activeIndex = a - 1 }
         }
         refresh()
         return true
@@ -207,8 +258,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
 
     /// For a dirty tab: Save, Don't Save or Cancel. Returns false on Cancel or a failed save.
     func confirmDiscard(_ tab: Tab) -> Bool {
-        guard tab.isDirty, let doc = tab.document else { return true }
+        guard tab.isDirty else { return true }
+        // Activating also loads a restored tab that still has its unsaved text only in the session.
         if let i = tabs.firstIndex(where: { $0 === tab }), i != activeIndex { activate(i) }
+        guard let doc = tab.document else { return true }
         let alert = NSAlert()
         alert.messageText = "Do you want to save the changes made to “\(doc.displayName)”?"
         alert.informativeText = "Your changes will be lost if you don’t save them."
@@ -230,12 +283,21 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
 
     func windowShouldClose(_ sender: NSWindow) -> Bool { confirmCloseAll() }
 
+    func windowDidMove(_ notification: Notification) { session?.noteChange() }
+    func windowDidResize(_ notification: Notification) { session?.noteChange() }
+
+    /// The active tab's scroll position lives in the editor view; copy it to the tab (session capture, tab switch).
+    func storeActiveViewState() {
+        if let a = activeIndex, tabs.indices.contains(a) { tabs[a].viewState = editorView.viewState }
+    }
+
     func windowWillClose(_ notification: Notification) {
         for tab in tabs { tab.close() }
         tabs.removeAll()
         activeIndex = nil
         findTask?.cancel()
         countTask?.cancel()
+        session?.noteChange()
         onClose?()
     }
 
@@ -256,6 +318,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         window.representedURL = doc?.url
         window.isDocumentEdited = doc?.isDirty ?? false
         statusBar.update(left: doc.map(positionText) ?? "", right: doc.map(fileText) ?? "")
+        session?.noteChange()
     }
 
     private func positionText(_ doc: Document) -> String {
@@ -288,19 +351,32 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         conflictSheetShown = true
         let alert = NSAlert()
         alert.messageText = "“\(doc.displayName)” changed on disk."
-        alert.informativeText = "Reload it and lose your unsaved changes (Undo brings them back), or keep your version?"
+        alert.informativeText = "Keep your unsaved version, reload the file (Undo brings your changes back), "
+            + "or open both: your version moves to a new Untitled tab and this tab reloads."
         alert.addButton(withTitle: "Keep My Changes")
         alert.addButton(withTitle: "Reload")
+        alert.addButton(withTitle: "Open Both")
         alert.beginSheetModal(for: window) { [weak self, weak doc] response in
             MainActor.assumeIsolated {
                 self?.conflictSheetShown = false
-                guard let doc else { return }
-                if response == .alertSecondButtonReturn {
-                    do { try doc.reload() } catch { self?.presentError(error) }
-                } else {
-                    doc.keepBufferAfterConflict()
-                }
+                guard let self, let doc else { return }
+                self.resolveConflict(doc, response == .alertSecondButtonReturn ? .reload
+                                     : response == .alertThirdButtonReturn ? .openBoth : .keepMine)
             }
+        }
+    }
+
+    enum ConflictChoice { case keepMine, reload, openBoth }
+
+    func resolveConflict(_ doc: Document, _ choice: ConflictChoice) {
+        switch choice {
+        case .keepMine:
+            doc.keepBufferAfterConflict()
+        case .reload, .openBoth:
+            if choice == .openBoth, let i = tabs.firstIndex(where: { $0.document === doc }) {
+                add(Tab(document: Document(untitled: doc.tree, encoding: doc.encoding)), activate: false, at: i + 1)
+            }
+            do { try doc.reload() } catch { presentError(error) }
         }
     }
 

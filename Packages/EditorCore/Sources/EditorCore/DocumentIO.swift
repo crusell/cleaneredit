@@ -93,6 +93,16 @@ public enum DocumentIO {
                           pendingIndex: pending, transcodedPath: transcoded)
     }
 
+    /// Loads a hot-exit snapshot (PLAN 5): UTF-8 bytes exactly as stored, no encoding detection and no BOM
+    /// stripping (the snapshot is the buffer's internal text; the document's encoding comes from the manifest).
+    public static func loadSnapshot(path: String) throws(DocumentIOError) -> LoadedText {
+        let src: ByteSource
+        do { src = try ByteSource(path: path) } catch { throw .system(error) }
+        let (tree, pending) = makeTree(src)
+        return LoadedText(tree: tree, encoding: .utf8, lineEndings: LineEndingStats.detect(in: tree), hasNUL: false,
+                          pendingIndex: pending, transcodedPath: nil)
+    }
+
     /// A mapped source is indexed later in the background; a small one is indexed now.
     private static func makeTree(_ src: ByteSource) -> (PieceTree, pending: ByteSource?) {
         src.isMapped ? (PieceTree(original: src), src) : (PieceTree(indexing: src), nil)

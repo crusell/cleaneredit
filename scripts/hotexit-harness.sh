@@ -1,0 +1,13 @@
+#!/bin/bash
+# Hot-exit kill -9 harness (PLAN 8, Phase 2): 20 tabs incl. Untitled and dirty, SIGKILL at a random moment,
+# relaunch, verify tabs, text, selections, scroll, lost typing <= one debounce interval, saves without a panel.
+# Uses the sandboxed Release build and its own session (Application Support/CleanerEdit-harness), never the user's.
+# Usage: scripts/hotexit-harness.sh [runs=100] [first-seed=1] [--debounce-override S]   Results: build/hotexit/results.jsonl
+# (--debounce-override is a negative control: with a debounce longer than 1 s, runs must fail.)
+set -euo pipefail
+cd "$(dirname "$0")/.."
+APP="build/DerivedData/Build/Products/Release/CleanerEdit.app"
+[[ -d "$APP" ]] || scripts/build.sh
+mkdir -p build/hotexit Fixtures
+exec /usr/bin/python3 -I scripts/hotexit_harness.py --runs "${1:-100}" --first-seed "${2:-1}" \
+  --app "$PWD/$APP" --fixtures "$PWD/Fixtures" --out build/hotexit/results.jsonl "${@:3}"

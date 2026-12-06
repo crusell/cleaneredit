@@ -1,3 +1,4 @@
+import Darwin
 import Testing
 @testable import EditorCore
 
@@ -50,5 +51,26 @@ import Testing
         let b = EditBuffer(tree: PieceTree([UInt8]()))
         b.deleteBackward(); b.deleteForward(); b.moveLeft(); b.moveRight()
         #expect(b.tree.byteCount == 0 && b.version == 0)
+    }
+
+    @Test func markUnsavedMakesTheBufferDirtyUntilSaved() {
+        let b = EditBuffer(tree: PieceTree(Array("restored".utf8)))
+        #expect(!b.isDirty)
+        b.markUnsaved()
+        #expect(b.isDirty)
+        b.markSaved()
+        #expect(!b.isDirty)
+    }
+
+    /// Hot-exit snapshots load byte for byte: a leading BOM-like sequence and CRLF stay, nothing is detected.
+    @Test func snapshotLoadsBytesUnchanged() throws {
+        let path = tempPath("snapshot.txt")
+        defer { unlink(path) }
+        let bytes: [UInt8] = [0xEF, 0xBB, 0xBF] + Array("a\r\nb\r\n".utf8)
+        writeFile(path, bytes)
+        let loaded = try DocumentIO.loadSnapshot(path: path)
+        #expect(loaded.tree.copyBytes(0..<loaded.tree.byteCount) == bytes)
+        #expect(loaded.encoding == .utf8)
+        #expect(loaded.lineEndings.crlf == 2)
     }
 }

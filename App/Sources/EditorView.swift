@@ -96,6 +96,8 @@ final class EditorView: NSView {
     var findHighlight: LiteralSearch? { didSet { needsDisplay = true } }
     /// Text or selection changed (status bar, tab dirty dot, window title).
     var onStateChange: (() -> Void)?
+    /// The scroll position changed (hot exit records it, PLAN 5).
+    var onViewportChange: (() -> Void)?
 
     // Measurement hooks.
     var onFirstPresent: (@MainActor (CFTimeInterval) -> Void)?
@@ -519,6 +521,7 @@ final class EditorView: NSView {
         yOffset = max(0, y)
         let maxX = max(0, maxVisibleLineWidth() - textWidth / 2)
         scrollX = min(max(0, scrollX + delta.width), maxX)
+        onViewportChange?()
     }
 
     /// Widest visible line, estimated from its byte length for unshaped (long) lines.
@@ -536,6 +539,7 @@ final class EditorView: NSView {
         anchor = tree.lineStart(containing: o) ?? snap(o, lineStart: 0)
         yOffset = 0
         needsDisplay = true
+        onViewportChange?()
     }
 
     private func updateScroller() {

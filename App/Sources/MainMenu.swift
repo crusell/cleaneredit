@@ -43,6 +43,8 @@ enum MainMenu {
         closeWindow.keyEquivalentModifierMask = [.command, .shift]
         file.addItem(withTitle: "Save", action: #selector(MainWindowController.saveDocument(_:)), keyEquivalent: "s")
         file.addItem(withTitle: "Save As…", action: #selector(MainWindowController.saveDocumentAs(_:)), keyEquivalent: "S")
+        file.addItem(withTitle: "Recover Unsaved Buffers…", action: #selector(AppDelegate.recoverUnsavedBuffers(_:)),
+                     keyEquivalent: "").target = target
         file.addItem(.separator())
         let encodings = NSMenu(title: "Reopen with Encoding")
         for (i, e) in TextEncoding.allCases.enumerated() {

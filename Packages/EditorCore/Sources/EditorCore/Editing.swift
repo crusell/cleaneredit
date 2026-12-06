@@ -59,6 +59,8 @@ public final class EditBuffer {
 
     public var isDirty: Bool { !tree.isIdentical(to: savedTree) }
     public func markSaved() { savedTree = tree }
+    /// The text does not match the file (restored hot-exit snapshot): dirty until saved.
+    public func markUnsaved() { savedTree = PieceTree([UInt8]()) }
 
     public var canUndo: Bool { !undoStack.isEmpty }
     public var canRedo: Bool { !redoStack.isEmpty }
