@@ -1,0 +1,560 @@
+import AppKit
+import EditorCore
+import Metal
+import QuartzCore
+import os
+
+/// Custom editor view (PLAN 3.4): owns scrolling (no NSScrollView), renders with Metal on demand, and keeps the
+/// scroll position as a byte anchor. One code path for every file size.
+@MainActor
+final class EditorView: NSView {
+    struct Segment {
+        let range: Range<Int>
+        /// Document x of the segment origin.
+        let x: CGFloat
+        let shaped: ShapedLine
+    }
+
+    struct Row {
+        let lineStart: Int
+        /// End of displayed text (excludes the newline and a trailing CR).
+        let lineEnd: Int
+        /// Start of the next line, or nil when this is the last line or its end is not known yet.
+        let next: Int?
+        let y: CGFloat
+        let segments: [Segment]
+
+        /// True if the caret at `offset` sits on this row (a line's newline position belongs to it).
+        func contains(_ offset: Int) -> Bool {
+            offset >= lineStart && (offset <= lineEnd || next.map { offset < $0 } ?? true)
+        }
+    }
+
+    struct Theme {
+        let background: MTLClearColor
+        let text: UInt32
+        let selection: UInt32
+        let currentLine: UInt32
+        let marked: UInt32
+        let caret: CGColor
+
+        static func current(dark: Bool) -> Theme {
+            dark ? Theme(background: MTLClearColor(red: 0.118, green: 0.118, blue: 0.133, alpha: 1),
+                         text: packColor(0.86, 0.86, 0.86), selection: packColor(0.25, 0.36, 0.56),
+                         currentLine: packColor(1, 1, 1, 0.05), marked: packColor(0.86, 0.86, 0.86, 0.8),
+                         caret: CGColor(gray: 1, alpha: 1))
+                 : Theme(background: MTLClearColor(red: 1, green: 1, blue: 1, alpha: 1),
+                         text: packColor(0.12, 0.12, 0.14), selection: packColor(0.70, 0.83, 1.0),
+                         currentLine: packColor(0, 0, 0, 0.04), marked: packColor(0.12, 0.12, 0.14, 0.8),
+                         caret: CGColor(gray: 0, alpha: 1))
+        }
+    }
+
+    /// Lines longer than this are cut into segments; only segments under the visible columns are shaped.
+    /// PLAN 3.4 says 16 KB; Phase 0 measured ~9.6 ms CPU to shape one 16 KB segment (over the 8.3 ms frame),
+    /// so segments are 4 KB (see docs/phases/phase-0.md).
+    static let segmentBytes = 4 * 1024
+    static let textInset: CGFloat = 8
+    /// Measurement only: render into an offscreen texture and drive scrolling with a timer, for runs where the
+    /// window cannot be composited (locked screen). Normal use always presents to the layer.
+    static var renderOffscreen = false
+
+    let document: Document
+    var buffer: EditBuffer { document.buffer }
+    var tree: PieceTree { document.buffer.tree }
+
+    private let renderer: Renderer
+    private let encoder: FrameEncoder
+    private(set) var shaper: LineShaper
+    /// Backing scale the shaper's pixel-aligned metrics were built for.
+    private var shaperScale: CGFloat
+    var style: TextStyle { shaper.style }
+    private var metalLayer: CAMetalLayer { layer as! CAMetalLayer }
+    private let caretLayer = CALayer()
+    private let scroller = NSScroller()
+
+    // Scroll position: byte offset of the top line's start, pixel offset into it, horizontal offset.
+    private(set) var anchor = 0
+    private(set) var yOffset: CGFloat = 0
+    private(set) var scrollX: CGFloat = 0
+    private(set) var rows: [Row] = []
+
+    // Scrolling animation: the display link runs only while scroll events arrive.
+    private var displayLink: CADisplayLink?
+    private var pendingScroll = CGSize.zero
+    private var lastScrollEvent: CFTimeInterval = 0
+
+    // Text input state (EditorView+Input.swift).
+    var markedBytes: Range<Int>?
+    var cachedInputWindow: TextWindow?
+    var cachedInputVersion = -1
+    /// Goal x for vertical caret movement.
+    var goalX: CGFloat?
+
+    // Measurement hooks.
+    var onFirstPresent: (@MainActor (CFTimeInterval) -> Void)?
+    private var autoScroll: AutoScroll?
+    private(set) var lastFrameCPUms: Double = 0
+
+    init?(document: Document) {
+        guard let renderer = Renderer.shared else { return nil }
+        self.document = document
+        self.renderer = renderer
+        encoder = FrameEncoder(renderer: renderer)
+        shaperScale = NSScreen.main?.backingScaleFactor ?? 2
+        shaper = LineShaper(style: TextStyle(scale: shaperScale))
+        super.init(frame: NSRect(x: 0, y: 0, width: 800, height: 600))
+        wantsLayer = true
+        layerContentsRedrawPolicy = .duringViewResize
+        metalLayer.device = renderer.device
+        metalLayer.pixelFormat = Renderer.pixelFormat
+        metalLayer.framebufferOnly = true
+        metalLayer.isOpaque = true
+        metalLayer.colorspace = CGColorSpace(name: CGColorSpace.sRGB)
+        metalLayer.maximumDrawableCount = 3
+
+        caretLayer.actions = ["position": NSNull(), "bounds": NSNull(), "hidden": NSNull()]
+        metalLayer.addSublayer(caretLayer)
+        startCaretBlink()
+
+        scroller.scrollerStyle = .legacy
+        scroller.controlSize = .regular
+        scroller.target = self
+        scroller.action = #selector(scrollerMoved(_:))
+        scroller.isEnabled = true
+        addSubview(scroller)
+
+        document.onChange = { [weak self] in self?.needsDisplay = true }
+    }
+
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
+
+    override func makeBackingLayer() -> CALayer { CAMetalLayer() }
+    override var isFlipped: Bool { true }
+    override var isOpaque: Bool { true }
+    override var acceptsFirstResponder: Bool { true }
+    override var wantsUpdateLayer: Bool { true }
+
+    var scale: CGFloat { window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2 }
+    private static var scrollerWidth: CGFloat { NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy) }
+    var textWidth: CGFloat { bounds.width - Self.textInset - Self.scrollerWidth }
+
+    // MARK: Geometry
+
+    override func layout() {
+        super.layout()
+        let w = Self.scrollerWidth
+        scroller.frame = NSRect(x: bounds.width - w, y: 0, width: w, height: bounds.height)
+        updateDrawableSize()
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        if shaperScale != scale {
+            shaperScale = scale
+            shaper = LineShaper(style: TextStyle(scale: scale))
+            renderer.atlas.purge()
+        }
+        updateDrawableSize()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
+
+    private func updateDrawableSize() {
+        metalLayer.contentsScale = scale
+        caretLayer.contentsScale = scale
+        let size = CGSize(width: (bounds.width * scale).rounded(), height: (bounds.height * scale).rounded())
+        if metalLayer.drawableSize != size {
+            metalLayer.drawableSize = size
+            needsDisplay = true
+        }
+    }
+
+    // MARK: Layout
+
+    private func snap(_ offset: Int, lineStart: Int) -> Int {
+        let t = tree
+        return UTF8Util.codePointStart(at: offset, lower: lineStart) { t.byte(at: $0) }
+    }
+
+    /// Segments of `[lineStart, lineEnd)` that intersect document x range `[x0, x1]`.
+    func segments(lineStart: Int, lineEnd: Int, x0: CGFloat, x1: CGFloat) -> [Segment] {
+        let len = lineEnd - lineStart
+        if len <= Self.segmentBytes {
+            return [Segment(range: lineStart..<lineEnd, x: 0, shaped: shaper.shape(tree.copyBytes(lineStart..<lineEnd)))]
+        }
+        // Segment k is placed at k * segmentBytes columns: exact for ASCII, which is what giant lines nearly
+        // always are (minified JSON/JS, logs). See docs/phases/phase-0.md for the limitation.
+        let slot = CGFloat(Self.segmentBytes) * style.advance
+        let maxK = (len - 1) / Self.segmentBytes
+        let k0 = min(maxK, max(0, Int((x0 / slot).rounded(.down))))
+        let k1 = min(maxK, max(k0, Int((x1 / slot).rounded(.down))))
+        return (k0...k1).map { k in
+            let s = snap(lineStart + k * Self.segmentBytes, lineStart: lineStart)
+            let e = k == maxK ? lineEnd : snap(lineStart + (k + 1) * Self.segmentBytes, lineStart: lineStart)
+            return Segment(range: s..<e, x: CGFloat(k) * slot, shaped: shaper.shape(tree.copyBytes(s..<e)))
+        }
+    }
+
+    /// Display end and next line start for the line starting at `lineStart`.
+    func lineBounds(_ lineStart: Int) -> (end: Int, next: Int?) {
+        let t = tree
+        switch t.nextNewline(from: lineStart) {
+        case .found(let i):
+            let end = (i > lineStart && t.byte(at: i - 1) == 13) ? i - 1 : i
+            return (end, i + 1)
+        case .boundary, .unknown:
+            // Unknown: a giant line before the line index is ready; its end is found once counts exist.
+            return (t.byteCount, nil)
+        }
+    }
+
+    private func layoutRows() -> [Row] {
+        var out: [Row] = []
+        var pos = anchor
+        var y = -yOffset
+        let x0 = scrollX - style.advance * 8, x1 = scrollX + textWidth + style.advance * 8
+        while y < bounds.height {
+            let (end, next) = lineBounds(pos)
+            out.append(Row(lineStart: pos, lineEnd: end, next: next, y: y,
+                           segments: segments(lineStart: pos, lineEnd: end, x0: max(0, x0), x1: x1)))
+            guard let next else { break }
+            pos = next
+            y += style.rowHeight
+        }
+        return out
+    }
+
+    /// Document x of the caret before `offset` in `row` (estimated outside the shaped segments).
+    func docX(_ row: Row, _ offset: Int) -> CGFloat { docX(row.segments, lineStart: row.lineStart, offset) }
+
+    func docX(_ segments: [Segment], lineStart: Int, _ offset: Int) -> CGFloat {
+        for s in segments where offset >= s.range.lowerBound && offset <= s.range.upperBound {
+            return s.x + s.shaped.caretX(offset - s.range.lowerBound)
+        }
+        return CGFloat(offset - lineStart) * style.advance
+    }
+
+    func row(containing offset: Int) -> Row? { rows.first { $0.contains(offset) } }
+
+    // MARK: Frame building
+
+    private func buildQuads(theme: Theme) -> [Quad] {
+        let atlas = renderer.atlas
+        for _ in 0..<2 {
+            let generation = atlas.generation
+            shaper.beginFrame()
+            rows = layoutRows()
+            let quads = makeQuads(theme: theme)
+            if atlas.generation == generation { return quads }
+            // The atlas was cleared mid-frame: glyphs placed earlier are stale, build once more.
+        }
+        return makeQuads(theme: theme)
+    }
+
+    private func makeQuads(theme: Theme) -> [Quad] {
+        let s = Float(scale)
+        let sc = scale
+        let rowH = style.rowHeight
+        let left = Self.textInset - scrollX
+        var quads: [Quad] = []
+        quads.reserveCapacity(rows.count * 80)
+
+        let sel = buffer.selection
+        if sel.isEmpty, let r = row(containing: sel.head) {
+            quads.append(.solid(0, Float(r.y * sc), Float(bounds.width * sc), Float(rowH * sc), theme.currentLine))
+        }
+        if !sel.isEmpty { appendRangeQuads(sel.range, color: theme.selection, underline: false, into: &quads) }
+        if let m = markedBytes { appendRangeQuads(m, color: theme.marked, underline: true, into: &quads) }
+
+        let atlas = renderer.atlas
+        let fonts = shaper.fonts, colorFonts = shaper.fontIsColor
+        let minX = Float(scrollX - style.advance * 4), maxX = Float(scrollX + textWidth + style.advance)
+        for r in rows {
+            let baseline = Float(((r.y + style.baseline) * sc).rounded())
+            for seg in r.segments {
+                let shaped = seg.shaped
+                let segX = Float(seg.x)
+                var i = shaped.firstGlyph(atOrAfter: minX - segX)
+                while i < shaped.glyphs.count {
+                    let g = shaped.glyphs[i]
+                    i += 1
+                    if g.x + segX > maxX { break }
+                    let px = Float(left + seg.x) * s + g.x * s
+                    let ix = px.rounded(.down)
+                    let phase = UInt8(min(GlyphAtlas.phases - 1, Int((px - ix) * Float(GlyphAtlas.phases))))
+                    let e = atlas.entry(.init(font: g.font, glyph: g.glyph, phase: phase, scale: s), font: fonts[Int(g.font)],
+                                        isColorFont: colorFonts[Int(g.font)], scale: sc)
+                    if e.isEmpty { continue }
+                    quads.append(Quad(rect: SIMD4(ix + e.left, baseline - e.top, e.width, e.height), uv: e.uv,
+                                      color: e.isColor ? packColor(1, 1, 1) : theme.text, kind: e.isColor ? 2 : 1))
+                }
+            }
+        }
+        return quads
+    }
+
+    private func appendRangeQuads(_ range: Range<Int>, color: UInt32, underline: Bool, into quads: inout [Quad]) {
+        let sc = scale
+        for r in rows {
+            let lineLimit = r.next ?? r.lineEnd
+            guard range.lowerBound <= lineLimit, range.upperBound >= r.lineStart else { continue }
+            if range.lowerBound == lineLimit && r.next != nil { continue }
+            let a = max(range.lowerBound, r.lineStart), b = min(range.upperBound, r.lineEnd)
+            var x0 = docX(r, a), x1 = docX(r, max(a, b))
+            if range.upperBound > r.lineEnd && r.next != nil && !underline { x1 += style.advance }  // newline selected
+            x0 = max(x0, scrollX - 2); x1 = min(x1, scrollX + bounds.width)
+            guard x1 > x0 else { continue }
+            let vx = (Self.textInset + x0 - scrollX) * sc
+            if underline {
+                quads.append(.solid(Float(vx), Float(((r.y + style.baseline + 2) * sc).rounded()), Float((x1 - x0) * sc),
+                                    Float(max(1, sc.rounded())), color))
+            } else {
+                quads.append(.solid(Float(vx), Float(r.y * sc), Float((x1 - x0) * sc), Float(style.rowHeight * sc), color))
+            }
+        }
+    }
+
+    private func updateCaret(theme: Theme) {
+        let sel = buffer.selection
+        guard let r = row(containing: sel.head), window?.firstResponder === self || markedBytes != nil else {
+            caretLayer.isHidden = true
+            return
+        }
+        let x = Self.textInset + docX(r, sel.head) - scrollX
+        caretLayer.isHidden = x < Self.textInset - 1 || x > bounds.width
+        caretLayer.backgroundColor = theme.caret
+        // Two device pixels wide, pixel aligned.
+        caretLayer.frame = CGRect(x: (x * scale).rounded() / scale, y: r.y, width: 2 / scale, height: style.rowHeight)
+    }
+
+    /// Blinking is a Core Animation opacity animation on the caret layer: the render server runs it,
+    /// so blinking encodes no frames and wakes no timers (PLAN 3.4, 3.12 "idle means idle").
+    func startCaretBlink() {
+        caretLayer.removeAnimation(forKey: "blink")
+        let a = CAKeyframeAnimation(keyPath: "opacity")
+        a.values = [1, 1, 0, 0]
+        a.keyTimes = [0, 0.5, 0.5, 1]
+        a.duration = 1.0
+        a.repeatCount = .infinity
+        a.beginTime = CACurrentMediaTime() + 0.5
+        a.fillMode = .backwards
+        caretLayer.add(a, forKey: "blink")
+    }
+
+    // MARK: Drawing
+
+    override func updateLayer() { renderFrame() }
+
+    func renderFrame() {
+        let start = Perf.now()
+        let state = Perf.signposter.beginInterval("Frame")
+        let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let theme = Theme.current(dark: dark)
+        let quads = buildQuads(theme: theme)
+        updateCaret(theme: theme)
+        updateScroller()
+
+        var completed: (@Sendable (Double) -> Void)?
+        if let collector = autoScroll?.gpu { completed = { collector.add($0) } }
+        var presented: (@Sendable (CFTimeInterval) -> Void)?
+        if let first = onFirstPresent { presented = { t in Task { @MainActor in first(t) } } }
+        let drew = encoder.draw(quads, layer: metalLayer, offscreen: Self.renderOffscreen, clear: theme.background,
+                                completed: completed, shown: presented)
+        if drew { onFirstPresent = nil }   // otherwise the next frame retries
+        lastFrameCPUms = (Perf.now() - start) * 1000
+        scheduleMemoryRelief()
+        Perf.signposter.endInterval("Frame", state)
+        autoScroll?.cpu.append(lastFrameCPUms)
+    }
+
+    /// Frames churn short-lived buffers (shaping, quads); once drawing has been idle for 2 s, free malloc pages
+    /// go back to the system so idle footprint stays low. One-shot, re-armed by the next frame burst.
+    private static var reliefPending = false
+    private func scheduleMemoryRelief() {
+        guard !Self.reliefPending else { return }
+        Self.reliefPending = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+            Self.reliefPending = false
+            malloc_zone_pressure_relief(nil, 0)
+        }
+    }
+
+    // MARK: Scrolling
+
+    override func scrollWheel(with event: NSEvent) {
+        var dx = event.scrollingDeltaX, dy = event.scrollingDeltaY
+        if !event.hasPreciseScrollingDeltas { dx *= style.rowHeight * 3; dy *= style.rowHeight * 3 }
+        pendingScroll.width -= dx
+        pendingScroll.height -= dy
+        lastScrollEvent = Perf.now()
+        startDisplayLink()
+    }
+
+    private var offscreenTimer: Timer?
+
+    private func startDisplayLink() {
+        if Self.renderOffscreen {
+            guard offscreenTimer == nil else { return }
+            offscreenTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 120, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated { self?.tick() }
+            }
+            return
+        }
+        guard displayLink == nil else { return }
+        let link = displayLink(target: self, selector: #selector(displayLinkFired(_:)))
+        link.add(to: .main, forMode: .common)
+        displayLink = link
+    }
+
+    @objc private func displayLinkFired(_ link: CADisplayLink) { tick() }
+
+    private func tick() {
+        if var auto = autoScroll {
+            pendingScroll.width += auto.dx
+            pendingScroll.height += auto.dy
+            auto.remaining -= 1
+            autoScroll = auto
+        }
+        if pendingScroll != .zero {
+            scroll(by: pendingScroll)
+            pendingScroll = .zero
+            renderFrame()
+            inputContext?.invalidateCharacterCoordinates()
+        }
+        if let auto = autoScroll, auto.remaining <= 0 {
+            autoScroll = nil
+            auto.finish()
+        }
+        if autoScroll == nil && Perf.now() - lastScrollEvent > 0.25 {
+            displayLink?.invalidate()
+            displayLink = nil
+            offscreenTimer?.invalidate()
+            offscreenTimer = nil
+        }
+    }
+
+    /// Moves the byte anchor by whole lines and keeps the remainder as pixel offset.
+    func scroll(by delta: CGSize) {
+        let rowH = style.rowHeight
+        var y = yOffset + delta.height
+        while y >= rowH {
+            guard let next = lineBounds(anchor).next else { y = min(y, rowH - 1); break }
+            anchor = next
+            y -= rowH
+        }
+        while y < 0 {
+            guard anchor > 0, let prev = tree.lineStart(containing: anchor - 1) else { y = 0; break }
+            anchor = prev
+            y += rowH
+        }
+        yOffset = max(0, y)
+        let maxX = max(0, maxVisibleLineWidth() - textWidth / 2)
+        scrollX = min(max(0, scrollX + delta.width), maxX)
+    }
+
+    /// Widest visible line, estimated from its byte length for unshaped (long) lines.
+    private func maxVisibleLineWidth() -> CGFloat {
+        rows.reduce(0) { m, r in
+            let est = CGFloat(r.lineEnd - r.lineStart) * style.advance
+            let shaped = r.segments.count == 1 && r.segments[0].x == 0 ? r.segments[0].shaped.width : est
+            return max(m, max(est, shaped))
+        }
+    }
+
+    /// Top of the document at `offset`'s line (byte-fraction jumps and go-to-offset).
+    func scrollTo(offset: Int) {
+        let o = min(max(0, offset), tree.byteCount)
+        anchor = tree.lineStart(containing: o) ?? snap(o, lineStart: 0)
+        yOffset = 0
+        needsDisplay = true
+    }
+
+    private func updateScroller() {
+        let total = max(1, tree.byteCount)
+        let visibleEnd = rows.last.map { $0.next ?? $0.lineEnd } ?? anchor
+        // Byte fraction; switches to line fraction once the line index exists (Phase 3 refinement).
+        scroller.knobProportion = CGFloat(min(1, max(0.02, Double(visibleEnd - anchor) / Double(total))))
+        scroller.doubleValue = Double(anchor) / Double(total)
+    }
+
+    @objc private func scrollerMoved(_ s: NSScroller) {
+        switch s.hitPart {
+        case .knob, .knobSlot:
+            scrollTo(offset: Int(s.doubleValue * Double(tree.byteCount)))
+        case .decrementPage:
+            scroll(by: CGSize(width: 0, height: -bounds.height * 0.9)); needsDisplay = true
+        case .incrementPage:
+            scroll(by: CGSize(width: 0, height: bounds.height * 0.9)); needsDisplay = true
+        default: break
+        }
+    }
+
+    /// After an edit before the anchor (for example typing at the end of the line just above the view) the anchor
+    /// can sit inside a line or past the end; move it back to the start of its line.
+    func resnapAnchor() {
+        let a = min(anchor, tree.byteCount)
+        anchor = tree.lineStart(containing: a) ?? a
+    }
+
+    /// Scrolls so the caret is visible.
+    func revealCaret() {
+        let head = buffer.selection.head
+        let rowH = style.rowHeight
+        let visibleRows = max(1, Int((bounds.height / rowH).rounded(.down)))
+        var moved = true
+        if head < anchor || (head == anchor && yOffset > 0) {
+            anchor = tree.lineStart(containing: head) ?? head
+            yOffset = 0
+        } else {
+            rows = layoutRows()
+            moved = row(containing: head).map { $0.y + rowH > bounds.height } ?? true
+            if moved {
+                // Put the caret line on the last fully visible row.
+                var start = tree.lineStart(containing: head) ?? head
+                for _ in 0..<(visibleRows - 1) {
+                    guard start > 0, let prev = tree.lineStart(containing: start - 1) else { break }
+                    start = prev
+                }
+                anchor = start
+                yOffset = 0
+            }
+        }
+        if moved { rows = layoutRows() }
+        if let r = row(containing: head) {
+            let x = docX(r, head)
+            if x < scrollX { scrollX = max(0, x - textWidth / 4) }
+            else if x > scrollX + textWidth - style.advance * 2 { scrollX = x - textWidth * 3 / 4 }
+        }
+        needsDisplay = true
+    }
+
+    // MARK: Measurement support (Bench.swift)
+
+    final class TimeCollector: @unchecked Sendable {
+        private let lock = OSAllocatedUnfairLock(initialState: [Double]())
+        func add(_ v: Double) { lock.withLock { $0.append(v) } }
+        var values: [Double] { lock.withLock { $0 } }
+    }
+
+    struct AutoScroll {
+        var dx: CGFloat
+        var dy: CGFloat
+        var remaining: Int
+        var cpu: [Double] = []
+        let gpu = TimeCollector()
+        let completion: ([Double], TimeCollector) -> Void
+        func finish() { completion(cpu, gpu) }
+    }
+
+    /// Scrolls by (dx, dy) points on each display-link frame for `frames` frames, then reports CPU frame times.
+    func runAutoScroll(dx: CGFloat, dy: CGFloat, frames: Int, completion: @escaping ([Double], TimeCollector) -> Void) {
+        autoScroll = AutoScroll(dx: dx, dy: dy, remaining: frames, completion: completion)
+        startDisplayLink()
+    }
+
+    func purgeCaches() { shaper.purge() }
+}

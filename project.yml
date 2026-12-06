@@ -1,0 +1,143 @@
+name: CleanerEdit
+options:
+  bundleIdPrefix: org.cleaneredit
+  deploymentTarget:
+    macOS: "26.0"
+  createIntermediateGroups: true
+  generateEmptyDirectories: true
+
+# Debug and Release are signed ad-hoc ("Sign to Run Locally"). Distribution is the Developer ID configuration:
+# prepared, not usable without credentials (set CE_TEAM_ID; see docs/phases/phase-0.md).
+configs:
+  Debug: debug
+  Release: release
+  Distribution: release
+
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    MACOSX_DEPLOYMENT_TARGET: "26.0"
+    # Ad-hoc ("Sign to Run Locally"). Developer ID signing + notarization need credentials (see docs/phases/phase-0.md).
+    CODE_SIGN_IDENTITY: "-"
+    CODE_SIGN_STYLE: Manual
+    DEVELOPMENT_TEAM: ""
+    DEAD_CODE_STRIPPING: YES
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+    SWIFT_STRICT_CONCURRENCY: complete
+
+packages:
+  EditorCore:
+    path: Packages/EditorCore
+  Sparkle:
+    url: https://github.com/sparkle-project/Sparkle
+    exactVersion: "2.10.1"
+
+targets:
+  CleanerEdit:
+    type: application
+    platform: macOS
+    sources:
+      - path: App/Sources
+    dependencies:
+      - package: EditorCore
+      - package: Sparkle
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.cleaneredit.CleanerEdit
+        PRODUCT_NAME: CleanerEdit
+        MARKETING_VERSION: "0.0.1"
+        CURRENT_PROJECT_VERSION: "1"
+        ENABLE_HARDENED_RUNTIME: YES
+        # Shipping entitlements (PLAN 4) are App/CleanerEdit.entitlements (Distribution). Ad-hoc builds use
+        # App/CleanerEdit-AdHoc.entitlements: the same plus disable-library-validation, because an ad-hoc app
+        # cannot load the separately signed Sparkle.framework under the hardened runtime (no shared Team ID).
+        CODE_SIGN_ENTITLEMENTS: App/CleanerEdit-AdHoc.entitlements
+        INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.developer-tools
+        # Test key for the Phase 0 Sparkle spike only; replace with the release key from Sparkle's generate_keys.
+        SPARKLE_PUBLIC_ED_KEY: "ZipTCrZOKNMjrQ31dW5AZ4dj9OaxmThq1oicZHROr7k="
+      configs:
+        # Hosted unit tests inject the test bundle; ad-hoc signatures have no team ID, so library
+        # validation under the hardened runtime would reject it. Release (spikes, measurements) keeps it on.
+        Debug:
+          ENABLE_HARDENED_RUNTIME: NO
+        # No get-task-allow in Release (notarization rejects it); ad-hoc signing would inject it otherwise.
+        Release:
+          CODE_SIGN_INJECT_BASE_ENTITLEMENTS: NO
+        Distribution:
+          CODE_SIGN_IDENTITY: Developer ID Application
+          DEVELOPMENT_TEAM: $(CE_TEAM_ID)
+          CODE_SIGN_INJECT_BASE_ENTITLEMENTS: NO
+          OTHER_CODE_SIGN_FLAGS: --timestamp
+          CODE_SIGN_ENTITLEMENTS: App/CleanerEdit.entitlements
+    info:
+      path: App/Info.plist
+      properties:
+        CFBundleName: CleanerEdit
+        CFBundleDisplayName: CleanerEdit
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        LSMinimumSystemVersion: $(MACOSX_DEPLOYMENT_TARGET)
+        NSPrincipalClass: NSApplication
+        NSHumanReadableCopyright: ""
+        NSSupportsAutomaticTermination: false
+        NSSupportsSuddenTermination: false
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: Text
+            CFBundleTypeRole: Editor
+            LSHandlerRank: Default
+            LSItemContentTypes: [public.text, public.plain-text, public.source-code, public.json, public.log]
+          - CFBundleTypeName: Any File
+            CFBundleTypeRole: Editor
+            LSHandlerRank: Alternate
+            LSItemContentTypes: [public.data]
+          - CFBundleTypeName: Folder
+            CFBundleTypeRole: Viewer
+            LSHandlerRank: Alternate
+            LSItemContentTypes: [public.folder]
+        # Sparkle 2 (sandboxed): installer launcher XPC service; downloads use our network.client entitlement.
+        SUPublicEDKey: $(SPARKLE_PUBLIC_ED_KEY)
+        SUEnableInstallerLauncherService: true
+        SUEnableAutomaticChecks: false
+        # Feed URL is set when the appcast pipeline exists (Phase 8); the spike passes a local test feed.
+        CEFeedURL: ""
+        # Only loopback http is allowed (local test appcast); everything else stays HTTPS-only.
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+  CleanerEditTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources: [App/Tests]
+    dependencies:
+      - target: CleanerEdit
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.cleaneredit.CleanerEditTests
+        GENERATE_INFOPLIST_FILE: YES
+
+  CleanerEditPerfTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources: [App/PerfTests]
+    dependencies:
+      - target: CleanerEdit
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.cleaneredit.CleanerEditPerfTests
+        GENERATE_INFOPLIST_FILE: YES
+
+schemes:
+  CleanerEdit:
+    build:
+      targets:
+        CleanerEdit: all
+    run:
+      config: Debug
+    test:
+      config: Debug
+      targets:
+        - CleanerEditTests
+        - CleanerEditPerfTests
+    profile:
+      config: Release
+    archive:
+      config: Release

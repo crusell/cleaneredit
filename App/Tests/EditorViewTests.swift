@@ -1,0 +1,183 @@
+import AppKit
+import EditorCore
+import XCTest
+@testable import CleanerEdit
+
+@MainActor
+final class EditorViewTests: XCTestCase {
+    func makeView(_ text: String, size: NSSize = NSSize(width: 600, height: 400)) throws -> EditorView {
+        let doc = Document()
+        doc.buffer.replace(0..<0, with: Array(text.utf8))
+        doc.buffer.setCaret(0)
+        let view = try XCTUnwrap(EditorView(document: doc))
+        view.frame = NSRect(origin: .zero, size: size)
+        view.layoutSubtreeIfNeeded()
+        view.renderFrame()
+        return view
+    }
+
+    func text(_ v: EditorView) -> String { String(decoding: v.tree.copyBytes(0..<v.tree.byteCount), as: UTF8.self) }
+
+    func testLayoutRowsFollowLines() throws {
+        let v = try makeView("one\r\ntwo\n\nthree")
+        XCTAssertEqual(v.rows.map(\.lineStart), [0, 5, 9, 10])
+        XCTAssertEqual(v.rows[0].lineEnd, 3)          // CR excluded from display
+        XCTAssertNil(v.rows[3].next)
+    }
+
+    func testLongLineIsSegmentedAndOnlyVisibleSegmentsShaped() throws {
+        let long = String(repeating: "x", count: EditorView.segmentBytes * 10 + 5)
+        let v = try makeView(long + "\nshort")
+        XCTAssertEqual(v.rows[0].segments.count, 1)     // only the first segment is under the viewport
+        XCTAssertEqual(v.rows[0].segments[0].range.count, EditorView.segmentBytes)
+        v.scroll(by: CGSize(width: CGFloat(EditorView.segmentBytes) * v.style.advance * 4.5, height: 0))
+        v.renderFrame()
+        let seg = try XCTUnwrap(v.rows[0].segments.first)
+        XCTAssertEqual(seg.range.lowerBound, EditorView.segmentBytes * 4)
+        XCTAssertLessThanOrEqual(v.rows[0].segments.count, 2)
+    }
+
+    func testSegmentsCutAtCodePointBoundaries() throws {
+        let long = String(repeating: "é", count: EditorView.segmentBytes)   // 2 bytes each, odd offsets mid-character
+        let v = try makeView("a" + long)
+        let segs = v.segments(lineStart: 0, lineEnd: v.tree.byteCount, x0: 0, x1: CGFloat(EditorView.segmentBytes) * v.style.advance * 1.5)
+        XCTAssertEqual(segs.count, 2)
+        XCTAssertEqual(segs[0].range.upperBound, segs[1].range.lowerBound)
+        XCTAssertFalse(UTF8Util.isContinuation(v.tree.byte(at: segs[1].range.lowerBound)))
+    }
+
+    func testScrollIsByteAnchored() throws {
+        let lines = (0..<1000).map { "line \($0)" }.joined(separator: "\n")
+        let v = try makeView(lines)
+        let rowH = v.style.rowHeight
+        v.scroll(by: CGSize(width: 0, height: rowH * 10 + 3))
+        XCTAssertEqual(v.anchor, v.tree.lineStart(10))
+        XCTAssertEqual(v.yOffset, 3, accuracy: 0.001)
+        v.scroll(by: CGSize(width: 0, height: -(rowH * 4 + 6)))
+        XCTAssertEqual(v.anchor, v.tree.lineStart(5))
+        XCTAssertEqual(v.yOffset, rowH - 3, accuracy: 0.001)
+        v.scroll(by: CGSize(width: 0, height: -1e6))
+        XCTAssertEqual(v.anchor, 0)
+        XCTAssertEqual(v.yOffset, 0)
+        v.scrollTo(offset: v.tree.byteCount)
+        XCTAssertEqual(v.anchor, v.tree.lineStart(999))
+    }
+
+    func testTypingJustAboveTheViewKeepsAnchorAtLineStart() throws {
+        let lines = (0..<200).map { "line \($0)" }.joined(separator: "\n")
+        let v = try makeView(lines)
+        v.scroll(by: CGSize(width: 0, height: v.style.rowHeight * 10))
+        let top = v.anchor
+        v.buffer.setCaret(top - 1)                   // end of line 9, just above the view
+        v.insertText("x", replacementRange: NSRange(location: NSNotFound, length: 0))
+        XCTAssertEqual(v.anchor, v.tree.lineStart(9))
+        XCTAssertEqual(v.rows.first?.lineStart, v.tree.lineStart(9))
+    }
+
+    func testTypingThroughTextInputClient() throws {
+        let v = try makeView("ac")
+        v.buffer.setCaret(1)
+        v.insertText("b", replacementRange: NSRange(location: NSNotFound, length: 0))
+        XCTAssertEqual(text(v), "abc")
+        XCTAssertEqual(v.selectedRange(), NSRange(location: 2, length: 0))
+        v.doCommand(by: #selector(NSResponder.deleteBackward(_:)))
+        v.doCommand(by: #selector(NSResponder.moveLeft(_:)))
+        v.insertText("Z", replacementRange: NSRange(location: NSNotFound, length: 0))
+        XCTAssertEqual(text(v), "Zac")
+    }
+
+    func testMarkedTextCompositionLikeJapaneseIME() throws {
+        let v = try makeView("[]")
+        v.buffer.setCaret(1)
+        // Typing "nihon" in romaji then converting, as the Japanese IME drives it.
+        v.setMarkedText("に", selectedRange: NSRange(location: 1, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+        XCTAssertTrue(v.hasMarkedText())
+        XCTAssertEqual(v.markedRange(), NSRange(location: 1, length: 1))
+        v.setMarkedText("にほん", selectedRange: NSRange(location: 3, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+        XCTAssertEqual(text(v), "[にほん]")
+        XCTAssertEqual(v.markedRange(), NSRange(location: 1, length: 3))
+        XCTAssertEqual(v.selectedRange(), NSRange(location: 4, length: 0))
+        v.setMarkedText("日本", selectedRange: NSRange(location: 0, length: 2), replacementRange: NSRange(location: NSNotFound, length: 0))
+        XCTAssertEqual(v.selectedRange(), NSRange(location: 1, length: 2))
+        v.insertText("日本", replacementRange: NSRange(location: NSNotFound, length: 0))
+        XCTAssertFalse(v.hasMarkedText())
+        XCTAssertEqual(text(v), "[日本]")
+        XCTAssertEqual(v.selectedRange(), NSRange(location: 3, length: 0))
+        XCTAssertEqual(v.attributedSubstring(forProposedRange: NSRange(location: 1, length: 2), actualRange: nil)?.string, "日本")
+    }
+
+    func testInputWindowSlidesInLargeDocument() throws {
+        let body = String(repeating: "abcdefghij\n", count: 5000)   // 55 KB
+        let v = try makeView(body + "😀end")
+        v.buffer.setCaret(v.tree.byteCount)
+        let w = v.inputWindow()
+        XCTAssertLessThanOrEqual(w.range.count, EditorView.inputWindowRadius * 2)
+        XCTAssertEqual(w.range.upperBound, v.tree.byteCount)
+        let sel = v.selectedRange()
+        XCTAssertEqual(sel.location, w.length)
+        // Emoji is two UTF-16 units but four bytes.
+        XCTAssertEqual(v.attributedSubstring(forProposedRange: NSRange(location: w.length - 5, length: 2), actualRange: nil)?.string, "😀")
+    }
+
+    func testVerticalMovementKeepsGoalColumn() throws {
+        let v = try makeView("abcdef\nab\nabcdef")
+        v.buffer.setCaret(5)
+        v.doCommand(by: #selector(NSResponder.moveDown(_:)))
+        XCTAssertEqual(v.buffer.selection.head, 9)           // clamped to end of "ab"
+        v.doCommand(by: #selector(NSResponder.moveDown(_:)))
+        XCTAssertEqual(v.buffer.selection.head, 15)          // back to column 5
+        v.doCommand(by: #selector(NSResponder.moveToBeginningOfLine(_:)))
+        XCTAssertEqual(v.buffer.selection.head, 10)
+    }
+
+    func testAccessibilityLines() throws {
+        let v = try makeView("one\ntwo\nthree")
+        v.buffer.setCaret(5)
+        XCTAssertEqual(v.accessibilityRole(), .textArea)
+        XCTAssertEqual(v.accessibilityInsertionPointLineNumber(), 1)
+        XCTAssertEqual(v.accessibilityRange(forLine: 2), NSRange(location: 8, length: 5))
+        XCTAssertEqual(v.accessibilityString(for: NSRange(location: 4, length: 3)), "two")
+    }
+}
+
+@MainActor
+final class RenderingTests: XCTestCase {
+    func testShelfPacker() {
+        var p = ShelfPacker(width: 100, height: 30)
+        XCTAssertEqual(p.pack(40, 10).map { [$0.0, $0.1] }, [0, 0])
+        XCTAssertEqual(p.pack(40, 10).map { [$0.0, $0.1] }, [41, 0])
+        XCTAssertEqual(p.pack(40, 10).map { [$0.0, $0.1] }, [0, 11])     // first shelf full
+        XCTAssertEqual(p.pack(10, 20).map { [$0.0, $0.1] }, nil)          // no height left
+    }
+
+    func testPackColor() {
+        XCTAssertEqual(packColor(1, 0, 0), 0xFF00_00FF)
+        XCTAssertEqual(packColor(0, 0, 1, 0), 0x00FF_0000)
+    }
+
+    func testAtlasRasterizesGlyphsAndColorEmoji() throws {
+        let r = try XCTUnwrap(Renderer.shared)
+        let shaper = LineShaper(style: TextStyle(scale: 2))
+        let line = shaper.shape(Array("A 😀".utf8))
+        XCTAssertEqual(line.glyphs.count, 3)
+        var kinds: [Bool] = []
+        for g in line.glyphs {
+            let e = r.atlas.entry(.init(font: g.font, glyph: g.glyph, phase: 0, scale: 2), font: shaper.fonts[Int(g.font)],
+                                  isColorFont: shaper.fontIsColor[Int(g.font)], scale: 2)
+            kinds.append(e.isColor)
+            if g.glyph == line.glyphs[1].glyph { XCTAssertTrue(e.isEmpty) }   // space
+            else { XCTAssertGreaterThan(e.width, 0) }
+        }
+        XCTAssertEqual(kinds, [false, false, true])
+    }
+
+    func testShapingCacheReusesLines() {
+        let shaper = LineShaper(style: TextStyle(scale: 2))
+        shaper.beginFrame()
+        let a = shaper.shape(Array("hello".utf8))
+        let b = shaper.shape(Array("hello".utf8))
+        XCTAssertTrue(a === b)
+        XCTAssertEqual(shaper.shapedThisFrame, 1)
+        XCTAssertEqual(a.byteOffset(atX: a.caretX(3)), 3)
+    }
+}
