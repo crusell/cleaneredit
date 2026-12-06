@@ -22,25 +22,20 @@ extension EditorView {
 
     /// Return in a list or quote; false: not handled (a plain new line follows).
     func markdownNewline() -> Bool {
-        guard isMarkdown, document.isEditable, markedBytes == nil else { return false }
-        guard buffer.markdownNewline(document.newlineStyle.bytes) else { return false }
-        textChanged()
-        return true
+        markedBytes == nil && markdownKey { buffer.markdownNewline(document.newlineStyle.bytes) }
     }
 
     /// Tab / Shift-Tab on list items; false: not handled.
-    func markdownIndent(outdent: Bool) -> Bool {
-        guard isMarkdown, document.isEditable else { return false }
-        guard buffer.markdownIndent(outdent: outdent) else { return false }
-        textChanged()
-        return true
-    }
+    func markdownIndent(outdent: Bool) -> Bool { markdownKey { buffer.markdownIndent(outdent: outdent) } }
 
     /// Pasting a URL over a selection makes a link; false: not handled.
     func markdownPasteLink(_ s: String) -> Bool {
-        guard isMarkdown, document.isEditable else { return false }
-        let url = Array(s.trimmingCharacters(in: .whitespacesAndNewlines).utf8)
-        guard buffer.pasteMarkdownLink(url) else { return false }
+        markdownKey { buffer.pasteMarkdownLink(Array(s.trimmingCharacters(in: .whitespacesAndNewlines).utf8)) }
+    }
+
+    /// Runs a Markdown edit that replaces a plain key's behaviour; false: not Markdown, read-only, or not handled.
+    private func markdownKey(_ edit: () -> Bool) -> Bool {
+        guard isMarkdown, document.isEditable, edit() else { return false }
         textChanged()
         return true
     }

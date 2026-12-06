@@ -19,6 +19,7 @@ final class MarkdownPreview: NSView, WKNavigationDelegate {
     static let sizeLimit = 5 << 20
     static let debounce: TimeInterval = 0.1
     static let scheme = "ce-file"
+    private static let tooLargeMessage = "The preview is off for documents over 5 MB."
 
     /// The blocking layers, for tests that prove each one stops a remote load (and that without them it happens).
     struct Protection: OptionSet {
@@ -31,7 +32,6 @@ final class MarkdownPreview: NSView, WKNavigationDelegate {
     private(set) var webView: WKWebView?
     private let message = NSTextField(wrappingLabelWithString: "")
     private let assets = AssetSchemeHandler()
-    private var scriptHandler: ScriptHandler?
     private(set) weak var document: Document?
     /// Blocks shown in the page, and the buffer version they were rendered from.
     private(set) var blocks: [MarkdownBlock] = []
@@ -87,19 +87,24 @@ final class MarkdownPreview: NSView, WKNavigationDelegate {
             return showMessage(doc == nil ? "" : "The preview shows Markdown documents.")
         }
         guard doc.tree.byteCount <= Self.sizeLimit else {
-            return showMessage("The preview is off for documents over 5 MB.")
+            return showMessage(Self.tooLargeMessage)
         }
         message.isHidden = true
         if webView == nil { makeWebView() }
         webView?.isHidden = false
         if renderedDocument != ObjectIdentifier(doc) {
             renderedDocument = ObjectIdentifier(doc)
-            renderedVersion = -1
-            blocks = []
-            pageLoaded = false
+            resetPage()
             lastLine = nil
         }
         textChanged(immediately: true)
+    }
+
+    /// Forgets what the page shows: the next render loads it from scratch.
+    private func resetPage() {
+        renderedVersion = -1
+        blocks = []
+        pageLoaded = false
     }
 
     private func showMessage(_ text: String) {
@@ -112,7 +117,7 @@ final class MarkdownPreview: NSView, WKNavigationDelegate {
     /// The document's text changed: render after the debounce.
     func textChanged(immediately: Bool = false) {
         guard let doc = document, doc.syntax == .markdown, webView != nil else { return }
-        if doc.tree.byteCount > Self.sizeLimit { return showMessage("The preview is off for documents over 5 MB.") }
+        if doc.tree.byteCount > Self.sizeLimit { return showMessage(Self.tooLargeMessage) }
         if !message.isHidden { message.isHidden = true; webView?.isHidden = false }
         guard doc.buffer.version != renderedVersion || !pageLoaded else { return }
         pending?.cancel()
@@ -200,9 +205,7 @@ final class MarkdownPreview: NSView, WKNavigationDelegate {
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         // Reload from scratch (the content process crashed or was killed under memory pressure).
-        pageLoaded = false
-        renderedVersion = -1
-        blocks = []
+        resetPage()
         textChanged(immediately: true)
     }
 
@@ -245,9 +248,7 @@ final class MarkdownPreview: NSView, WKNavigationDelegate {
         let content = config.userContentController
         content.addUserScript(WKUserScript(source: Self.script, injectionTime: .atDocumentEnd, forMainFrameOnly: true,
                                            in: Self.world))
-        let handler = ScriptHandler(self)
-        content.add(handler, contentWorld: Self.world, name: "ce")
-        scriptHandler = handler
+        content.add(ScriptHandler(self), contentWorld: Self.world, name: "ce")
         if Self.protection.contains(.contentRules), let list = Self.ruleList { content.add(list) }
         let web = WKWebView(frame: bounds, configuration: config)
         web.navigationDelegate = self
@@ -292,12 +293,9 @@ final class MarkdownPreview: NSView, WKNavigationDelegate {
         webView?.configuration.userContentController.removeAllUserScripts()
         webView?.removeFromSuperview()
         webView = nil
-        scriptHandler = nil
         document = nil
         renderedDocument = nil
-        blocks = []
-        renderedVersion = -1
-        pageLoaded = false
+        resetPage()
         lastLine = nil
     }
 

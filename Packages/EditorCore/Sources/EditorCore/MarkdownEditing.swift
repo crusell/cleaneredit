@@ -40,7 +40,7 @@ public struct MarkdownLinePrefix: Equatable, Sendable {
     public init(_ b: some RandomAccessCollection<UInt8>) {
         let a = Array(b)
         let n = a.count
-        func isSpace(_ i: Int) -> Bool { i < n && (a[i] == 32 || a[i] == 9) }
+        func isSpace(_ i: Int) -> Bool { i < n && isBlankByte(a[i]) }
         var i = 0
         // Block quote markers: up to 3 spaces, `>`, one optional space; repeated.
         while true {
@@ -95,6 +95,9 @@ public struct MarkdownLinePrefix: Equatable, Sendable {
     }
 }
 
+/// Space or tab.
+private func isBlankByte(_ b: UInt8) -> Bool { b == 32 || b == 9 }
+
 extension EditBuffer {
     /// Lines looked at around an edit (list block bounds, renumbering).
     public static let markdownScanLines = 2000
@@ -109,7 +112,7 @@ extension EditBuffer {
         /// The text (at most `prefixBytes`).
         let bytes: [UInt8]
         var prefix: MarkdownLinePrefix { MarkdownLinePrefix(bytes) }
-        var isBlank: Bool { end - start <= EditBuffer.prefixBytes && bytes.allSatisfy { $0 == 32 || $0 == 9 } }
+        var isBlank: Bool { end - start <= EditBuffer.prefixBytes && bytes.allSatisfy(isBlankByte) }
     }
 
     private func line(at start: Int) -> Line {
@@ -158,7 +161,7 @@ extension EditBuffer {
         let p = l.prefix
         guard p.isListItem || p.quoteEnd > 0, sel.lowerBound >= l.start + p.contentStart else { return false }
         let rest = l.bytes[p.contentStart...]
-        if rest.allSatisfy({ $0 == 32 || $0 == 9 }) {
+        if rest.allSatisfy(isBlankByte) {
             if p.isListItem && p.indentWidth > 0 { return indentLines([l], outdent: true, name: "Typing") }
             // End the list (keep the quote) or the quote.
             let from = p.isListItem ? l.start + p.quoteEnd : l.start
@@ -276,7 +279,7 @@ extension EditBuffer {
                 let width = max(0, q.indentWidth + delta)
                 let indented = Array(l.bytes[..<q.quoteEnd]) + Array(repeating: 32, count: width) + Array(l.bytes[q.indentEnd...])
                 var v = VLine(bytes: l.bytes, start: l.start, moved: true)
-                v.bytes = indented
+                v.bytes = indented                  // `original` stays the document text, for `diff`
                 lines.append(v)
             } else {
                 lines.append(VLine(bytes: l.bytes, start: l.start, moved: false))
@@ -295,11 +298,11 @@ extension EditBuffer {
     /// up from its first item's number (1 for a run that a moved line starts); a run whose first two items share a
     /// number keeps that number throughout (the "1. 1. 1." style). Only lines from `from` on are changed.
     private static func renumber(_ lines: inout [VLine], from: Int) {
-        struct Run { let indent: Int; let content: Int; let delimiter: UInt8?; var next: Int; var step: Int?; var count: Int }
+        struct Run { let indent: Int; let delimiter: UInt8?; var next: Int; var step: Int? }
         var stack: [Run] = []
         for i in lines.indices {
             let p = MarkdownLinePrefix(lines[i].bytes)
-            if lines[i].bytes[p.quoteEnd...].allSatisfy({ $0 == 32 || $0 == 9 }) { continue }
+            if lines[i].bytes[p.quoteEnd...].allSatisfy(isBlankByte) { continue }
             guard let marker = p.marker else {
                 // Text at or left of a run's markers ends it.
                 while let top = stack.last, p.indentWidth <= top.indent { stack.removeLast() }
@@ -308,7 +311,7 @@ extension EditBuffer {
             while let top = stack.last, top.indent > p.indentWidth { stack.removeLast() }
             guard case .ordered(let n, let digits, let d) = marker else {
                 if let top = stack.last, top.indent == p.indentWidth { stack.removeLast() }
-                stack.append(Run(indent: p.indentWidth, content: p.contentColumn, delimiter: nil, next: 0, step: nil, count: 1))
+                stack.append(Run(indent: p.indentWidth, delimiter: nil, next: 0, step: nil))
                 continue
             }
             if var top = stack.last, top.indent == p.indentWidth, top.delimiter == d {
@@ -318,7 +321,6 @@ extension EditBuffer {
                     lines[i].bytes.replaceSubrange(digits, with: Array(String(want).utf8))
                 }
                 top.next = want + 1
-                top.count += 1
                 stack[stack.count - 1] = top
             } else {
                 if let top = stack.last, top.indent == p.indentWidth { stack.removeLast() }
@@ -327,7 +329,7 @@ extension EditBuffer {
                     start = 1
                     if n != 1 { lines[i].bytes.replaceSubrange(digits, with: [49]) }
                 }
-                stack.append(Run(indent: p.indentWidth, content: p.contentColumn, delimiter: d, next: start + 1, step: nil, count: 1))
+                stack.append(Run(indent: p.indentWidth, delimiter: d, next: start + 1, step: nil))
             }
         }
     }
