@@ -91,7 +91,7 @@ final class CorePerfTests: XCTestCase {
         let t = PieceTree(original: Self.source, chunkNewlines: counts)
         measure(metrics: [XCTClockMetric()]) {
             var total = 0
-            try? DocumentIO.encode(t, as: EncodingInfo(.utf16LE)) { total += $0.count }
+            try? DocumentIO.encode(t, as: EncodingInfo(.utf16LE)) { b, _ in total += b.count }
             XCTAssertEqual(total, Self.size * 2)
         }
     }

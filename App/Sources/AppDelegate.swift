@@ -12,6 +12,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private var memoryPressure: DispatchSourceMemoryPressure?
     private(set) var session: SessionController?
     private var harness: HotExitHarness?
+    private var probe: TruncationProbe?
 
     func applicationWillFinishLaunching(_ notification: Notification) {
         // The first NSDocumentController created becomes the shared one; ours routes Open Recent to tabs.
@@ -20,14 +21,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         if LaunchMode.current == .hotExitDrive, CommandLine.arguments.contains("--session-reset"), let root = SessionPaths.root {
             try? FileManager.default.removeItem(at: root)
         }
-        // Before files arrive, or it would delete the clones of files opened at launch.
-        Document.cleanUpBuffers()
+        // Before files arrive, or it would delete the clones of files opened at launch. With a session, loading it
+        // does this and keeps the files its large-tier journals need.
+        if !LaunchMode.current.usesSession { Document.cleanUpBuffers() }
         // Created before files arrive: `application(_:open:)` runs before didFinishLaunching.
         switch LaunchMode.current {
         case .bench: bench = Bench(app: self)
         case .spikePrepare, .spikeResolve: spikes = SpikeRunner(mode: LaunchMode.current)
         case .spikeSave: saveSpike = SaveSpike()
         case .hotExitDrive, .hotExitVerify: harness = HotExitHarness(app: self)
+        case .truncateProbe: probe = TruncationProbe(app: self)
         case .normal: break
         }
         // The session is read before anything else (PLAN 3.12) and before files from the launch event arrive,
@@ -41,6 +44,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         case .bench: bench?.start()
         case .spikePrepare, .spikeResolve: spikes?.start()
         case .spikeSave: saveSpike?.start()
+        case .truncateProbe: break
         case .normal, .hotExitDrive, .hotExitVerify:
             if mainWindow == nil { openUntitled() }
             harness?.start()
@@ -52,6 +56,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         case .bench: bench?.enqueue(urls)
         case .spikePrepare, .spikeResolve: spikes?.received(urls)
         case .spikeSave: saveSpike?.received(urls)
+        case .truncateProbe: probe?.received(urls)
         case .normal, .hotExitVerify: open(urls)
         case .hotExitDrive:
             open(urls)

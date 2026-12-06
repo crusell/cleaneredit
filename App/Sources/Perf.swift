@@ -33,12 +33,15 @@ enum LaunchMode: Equatable {
     /// Hot-exit harness (scripts/hotexit-harness.sh): scripted editing until killed, then verification of the restore.
     case hotExitDrive
     case hotExitVerify
+    /// Truncation safety check (scripts/truncate-test.sh).
+    case truncateProbe
 
     static let current: LaunchMode = {
         let args = CommandLine.arguments
         if args.contains("--hotexit-drive") { return .hotExitDrive }
         if args.contains("--hotexit-verify") { return .hotExitVerify }
         if args.contains("--bench") { return .bench }
+        if args.contains("--truncate-probe") { return .truncateProbe }
         if args.contains("--spike-prepare") { return .spikePrepare }
         if args.contains("--spike-resolve") { return .spikeResolve }
         if args.contains("--spike-save") { return .spikeSave }
@@ -60,14 +63,17 @@ enum LaunchMode: Equatable {
 }
 
 /// Where session data lives (PLAN 4 Storage, 5 Layout): the container's Application Support/CleanerEdit.
-/// `--session-name <n>` (harness) uses CleanerEdit-<n>, and hosted unit tests use CleanerEdit-tests, so neither
-/// touches the user's session.
+/// `--session-name <n>` (harness) uses CleanerEdit-<n>, hosted unit tests use CleanerEdit-tests and the bench,
+/// spike and probe modes CleanerEdit-tools, so none of them touches the user's session.
 enum SessionPaths {
     static let root: URL? = {
         guard let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
         else { return nil }
         var name = "CleanerEdit"
         if let n = LaunchMode.value(of: "--session-name") { name += "-" + n } else if LaunchMode.isTesting { name += "-tests" }
+        // Measurement and probe runs keep their clones apart: they delete leftover container files at launch,
+        // which must never touch the files a real session's journal needs.
+        else if !LaunchMode.current.usesSession { name += "-tools" }
         return support.appendingPathComponent(name, isDirectory: true)
     }()
 }

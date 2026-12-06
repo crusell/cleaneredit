@@ -59,6 +59,31 @@ public final class EditBuffer {
 
     public var isDirty: Bool { !tree.isIdentical(to: savedTree) }
     public func markSaved() { savedTree = tree }
+    /// `snapshot` was written to the file (a background save: the text may have changed since).
+    public func markSaved(_ snapshot: PieceTree) { savedTree = snapshot }
+
+    /// Starts over with `newTree` as the saved text and no undo history (a document finished loading).
+    public func reset(to newTree: PieceTree) {
+        tree = newTree
+        savedTree = newTree
+        sel = Selection(caret: 0)
+        undoStack.removeAll()
+        redoStack.removeAll()
+        group = nil
+        version += 1
+    }
+
+    /// Replaces the snapshot `old` with `new`, which has the same text over other sources (PLAN 3.2: after a save
+    /// the tree is rebuilt over a clone of the saved file). Every reference to `old` (current, saved, undo and redo)
+    /// moves to `new`, so dirty state and undo behave as before. The version is unchanged: the text is the same.
+    public func rebase(_ old: PieceTree, to new: PieceTree) {
+        precondition(old.byteCount == new.byteCount)
+        func map(_ t: PieceTree) -> PieceTree { t.isIdentical(to: old) ? new : t }
+        tree = map(tree)
+        savedTree = map(savedTree)
+        undoStack = undoStack.map { var s = $0; s.before = map(s.before); s.after = map(s.after); return s }
+        redoStack = redoStack.map { var s = $0; s.before = map(s.before); s.after = map(s.after); return s }
+    }
     /// The text does not match the file (restored hot-exit snapshot): dirty until saved.
     public func markUnsaved() { savedTree = PieceTree([UInt8]()) }
 

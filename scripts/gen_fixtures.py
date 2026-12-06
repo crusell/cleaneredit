@@ -59,6 +59,62 @@ def json_fixture(path, size):
         f.write(tail + b"]}")
 
 
+def concat_fixture(path, size, source):
+    """2 GB text (PLAN 7): the 1 GB log twice."""
+    with open(path, "wb") as f:
+        while f.tell() < size:
+            with open(source, "rb") as src:
+                while True:
+                    b = src.read(64 * MB)
+                    if not b:
+                        break
+                    f.write(b[: size - f.tell()])
+                    if f.tell() >= size:
+                        break
+
+
+def minified_js_fixture(path, size):
+    """100 MB minified JS (PLAN 7): long lines (~256 KB each) of dense tokens, no indentation."""
+    rnd = random.Random(3)
+    names = ["a", "b", "c", "e", "n", "t", "r", "i", "o", "s", "u", "l"]
+    parts = []
+    for i in range(20000):
+        v = rnd.choice(names) + rnd.choice(names)
+        parts.append(rnd.choice([
+            "function %s(%s,%s){return %s+%s*%d}" % (v, names[i % 12], names[(i + 1) % 12], names[i % 12], names[(i + 1) % 12], i),
+            "var %s=%d,%s=\"%s\";" % (v, i, v + "x", "str" * (i % 5)),
+            "if(%s&&%s.length>%d){%s.push(%d)}" % (v, v, i % 97, v, i),
+            "for(var %s=0;%s<%d;%s++)%s[%s]=%s;" % (v, v, i % 512, v, v, v, v),
+            "%s.prototype.%s=function(){this.%s=!0};" % (v, v + "m", v),
+        ]))
+    block = "".join(parts).encode()
+    line = 256 * 1024
+    with open(path, "wb", buffering=8 * MB) as f:
+        written = 0
+        while written < size:
+            for k in range(0, len(block) - line, line):
+                chunk = block[k:k + line - 1] + b"\n"
+                chunk = chunk[: size - written]
+                f.write(chunk)
+                written += len(chunk)
+                if written >= size:
+                    break
+
+
+def utf16_fixture(path, size, source):
+    """A large UTF-16 LE file with BOM for background transcoding (PLAN 3.9): the start of the log, re-encoded."""
+    with open(source, "rb") as src, open(path, "wb") as f:
+        f.write(b"\xff\xfe")
+        while f.tell() < size:
+            b = src.read(8 * MB)
+            text = b.decode("utf-8", errors="ignore")
+            f.write(text.encode("utf-16-le")[: max(0, size - f.tell())])
+    # Keep whole code units: an odd length would not be valid UTF-16.
+    if os.path.getsize(path) % 2:
+        with open(path, "r+b") as f:
+            f.truncate(os.path.getsize(path) - 1)
+
+
 def encoding_corpus(out):
     """Small mixed-encoding samples (PLAN 7) for the Phase 1 round-trip test (EditorCore EncodingTests also
     round-trips everything in Fixtures/encodings/). Always rewritten; a few KB in total."""
@@ -94,10 +150,15 @@ def main():
     out = sys.argv[1]
     force = "--force" in sys.argv
     encoding_corpus(out)
-    specs = [("log-1g.log", GB, log_fixture), ("single-line-500m.json", 500 * MB, json_fixture)]
+    log = os.path.join(out, "log-1g.log")
+    specs = [("log-1g.log", GB, log_fixture), ("single-line-500m.json", 500 * MB, json_fixture),
+             ("text-2g.txt", 2 * GB, lambda p, n: concat_fixture(p, n, log)),
+             ("minified-100m.js", 100 * MB, minified_js_fixture),
+             ("utf16le-256m.txt", 256 * MB, lambda p, n: utf16_fixture(p, n, log))]
     for name, size, fn in specs:
         path = os.path.join(out, name)
-        if not force and os.path.exists(path) and os.path.getsize(path) == size:
+        # Within 1 byte: the UTF-16 fixture is cut to an even length.
+        if not force and os.path.exists(path) and abs(os.path.getsize(path) - size) <= 1:
             print("ok   %s" % path)
             continue
         print("gen  %s (%d MB)..." % (path, size // MB), flush=True)
