@@ -35,17 +35,22 @@ final class SessionController {
 
     init(store: SessionStore) {
         self.store = store
-        let buffers = store.buffers.standardizedFileURL.path
         ContainerFiles.sink = { [weak self] path in
             guard let self else { return }          // ending: the next launch's cleanup deletes it
-            let url = URL(fileURLWithPath: path).standardizedFileURL
-            if url.deletingLastPathComponent().path == buffers {
-                self.retiring.insert(url.lastPathComponent)
+            if let name = self.nameInBuffers(path) {
+                self.retiring.insert(name)
                 self.noteChange()
             } else {
                 unlink(path)
             }
         }
+    }
+
+    /// The file name of `path` if it is directly in the store's `buffers/`, else nil.
+    private func nameInBuffers(_ path: String?) -> String? {
+        guard let path else { return nil }
+        let u = URL(fileURLWithPath: path).standardizedFileURL
+        return u.deletingLastPathComponent().path == store.buffers.standardizedFileURL.path ? u.lastPathComponent : nil
     }
 
     /// Reads the last session (PLAN 3.12: before anything else). Orphaned snapshots are set aside for Recover….
@@ -239,18 +244,12 @@ final class SessionController {
     /// proportional to the text.
     private func journalPlan(_ tab: Tab, _ tree: PieceTree, generation gen: UInt64) -> JournalPlan? {
         guard tree.byteCount >= ByteSource.smallFileLimit else { return nil }
-        let buffers = store.buffers.standardizedFileURL.path
-        func inBuffers(_ path: String?) -> String? {
-            guard let path else { return nil }
-            let u = URL(fileURLWithPath: path).standardizedFileURL
-            return u.deletingLastPathComponent().path == buffers ? u.lastPathComponent : nil
-        }
         let original = tree.original
         var originalName: String?
         var writeOriginal: ByteSource?
         if original.count == 0 {
             originalName = nil
-        } else if let name = inBuffers(original.path) {                      // clone, transcoded copy, restored
+        } else if let name = nameInBuffers(original.path) {                      // clone, transcoded copy, restored
             originalName = name
         } else if let s = tab.sessionOriginal, s.source === original {
             originalName = s.name
@@ -266,7 +265,7 @@ final class SessionController {
         var addName: String
         var syncAdd = false
         var addRange = 0..<0
-        if let name = inBuffers(add.path) {
+        if let name = nameInBuffers(add.path) {
             addName = name
             syncAdd = true
         } else {

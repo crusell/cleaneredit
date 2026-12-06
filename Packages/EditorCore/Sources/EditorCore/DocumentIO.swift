@@ -114,9 +114,7 @@ public enum DocumentIO {
     /// A mapped source is indexed later in the background; a small one is indexed now.
     private static func makeTree(_ src: ByteSource, add: AddBuffer? = nil) -> (PieceTree, pending: ByteSource?) {
         let add = add ?? AddBuffer()
-        return src.isMapped ? (PieceTree(original: src, add: add), src)
-            : (PieceTree(original: src, add: add,
-                         chunkNewlines: LineIndex.chunkCounts(src, range: 0..<LineIndex.chunkCount(src))), nil)
+        return src.isMapped ? (PieceTree(original: src, add: add), src) : (PieceTree(indexing: src, add: add), nil)
     }
 
     /// True if loading `path` as `encoding` (or the detected encoding) means transcoding a large file, which

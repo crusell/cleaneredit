@@ -96,8 +96,8 @@ public struct PieceTree: Sendable {
     }
 
     /// A tree over `original` with newline counts computed now, on the calling thread (small sources).
-    public init(indexing original: ByteSource) {
-        self.init(original: original, chunkNewlines: LineIndex.chunkCounts(original, range: 0..<LineIndex.chunkCount(original)))
+    public init(indexing original: ByteSource, add: AddBuffer = AddBuffer()) {
+        self.init(original: original, add: add, chunkNewlines: LineIndex.chunkCounts(original, range: 0..<LineIndex.chunkCount(original)))
     }
 
     /// A small in-memory document; newline counts are computed immediately.

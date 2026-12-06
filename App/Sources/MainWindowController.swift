@@ -97,8 +97,9 @@ final class Tab {
     /// Closes the document and retires the session's large-tier copies of its buffers.
     func close() {
         document?.close()
-        for name in [sessionAdd?.name, sessionOriginal?.name].compactMap({ $0 }) {
-            if let dir = Document.buffersDirectory() { ContainerFiles.retire(dir.appendingPathComponent(name).path) }
+        let names = [sessionAdd?.name, sessionOriginal?.name].compactMap { $0 }
+        if !names.isEmpty, let dir = Document.buffersDirectory() {
+            for name in names { ContainerFiles.retire(dir.appendingPathComponent(name).path) }
         }
         sessionAdd = nil
         sessionOriginal = nil
