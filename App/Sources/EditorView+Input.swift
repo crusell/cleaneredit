@@ -256,17 +256,8 @@ extension EditorView: @MainActor NSTextInputClient {
         buffer.selection = Selection(anchor: 0, head: tree.byteCount)
         selectionChanged()
     }
-    override func selectLine(_ sender: Any?) {
-        let start = currentLineStart()
-        let (end, next) = lineBounds(start)
-        buffer.selection = Selection(anchor: start, head: next ?? end)
-        selectionChanged()
-    }
-    override func selectWord(_ sender: Any?) {
-        let r = buffer.wordRange(at: buffer.selection.head)
-        buffer.selection = Selection(anchor: r.lowerBound, head: r.upperBound)
-        selectionChanged()
-    }
+    override func selectLine(_ sender: Any?) { selectLine(at: buffer.selection.head); selectionChanged() }
+    override func selectWord(_ sender: Any?) { selectWord(at: buffer.selection.head); selectionChanged() }
     override func cancelOperation(_ sender: Any?) {
         // Esc: let the window close the find bar.
         _ = NSApp.sendAction(#selector(MainWindowController.closeFindBar(_:)), to: nil, from: self)
@@ -281,6 +272,18 @@ extension EditorView: @MainActor NSTextInputClient {
         let head = buffer.selection.head
         buffer.move(to: forward ? buffer.wordEnd(after: head) : buffer.wordStart(before: head), extend: extend)
         selectionChanged()
+    }
+
+    /// Selects the line containing `offset`, with its line break.
+    private func selectLine(at offset: Int) {
+        let start = tree.lineStart(containing: offset) ?? offset
+        let (end, next) = lineBounds(start)
+        buffer.selection = Selection(anchor: start, head: next ?? end)
+    }
+
+    private func selectWord(at offset: Int) {
+        let r = buffer.wordRange(at: offset)
+        buffer.selection = Selection(anchor: r.lowerBound, head: r.upperBound)
     }
 
     private func currentLineStart() -> Int {
@@ -408,13 +411,8 @@ extension EditorView: @MainActor NSTextInputClient {
         window?.makeFirstResponder(self)
         guard let o = byteOffset(at: convert(event.locationInWindow, from: nil)) else { return }
         switch event.clickCount {
-        case 2:
-            let r = buffer.wordRange(at: o)
-            buffer.selection = Selection(anchor: r.lowerBound, head: r.upperBound)
-        case 3...:
-            let start = tree.lineStart(containing: o) ?? o
-            let (end, next) = lineBounds(start)
-            buffer.selection = Selection(anchor: start, head: next ?? end)
+        case 2: selectWord(at: o)
+        case 3...: selectLine(at: o)
         default:
             buffer.move(to: o, extend: event.modifierFlags.contains(.shift))
         }

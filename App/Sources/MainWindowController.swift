@@ -163,8 +163,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         if !wasLoaded { prepare(doc, tab) }
         activeIndex = i
         editorView.setDocument(doc, state: tab.viewState)
-        editorView.findHighlight = isFindBarVisible ? currentSearch : nil
-        if isFindBarVisible { recount() }
+        if isFindBarVisible { updateSearch() } else { editorView.findHighlight = nil }
         refresh()
         if window?.firstResponder !== findBar.field.currentEditor() { window?.makeFirstResponder(editorView) }
         if doc.hasExternalConflict { askAboutConflict(doc) }
@@ -369,8 +368,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         setFindBarVisible(true)
         window?.makeFirstResponder(findBar.field)
         findBar.field.selectText(nil)
-        editorView.findHighlight = currentSearch
-        recount()
+        updateSearch()
     }
 
     @objc func closeFindBar(_ sender: Any?) {
@@ -388,7 +386,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     @objc func useSelectionForFind(_ sender: Any?) {
         guard let doc = activeDocument, !doc.buffer.selection.isEmpty, doc.buffer.selection.range.count <= 4096 else { return }
         findBar.field.stringValue = String(decoding: doc.tree.copyBytes(doc.buffer.selection.range), as: UTF8.self)
-        if isFindBarVisible { editorView.findHighlight = currentSearch; recount() }
+        if isFindBarVisible { updateSearch() }
     }
 
     private func setFindBarVisible(_ visible: Bool) {
@@ -399,9 +397,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
 
     /// Typing in the find field: highlight, recount and select the first match from the selection start.
     private func searchChanged() {
+        updateSearch()
+        find(forward: true, incremental: true)
+    }
+
+    /// Highlights and recounts matches of the current find string.
+    private func updateSearch() {
         editorView.findHighlight = currentSearch
         recount()
-        find(forward: true, incremental: true)
     }
 
     /// Searches off the main thread on the current snapshot; the result is applied only if the text and tab are

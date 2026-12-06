@@ -72,7 +72,7 @@ public struct LiteralSearch: Sendable {
     func last(in tree: PieceTree, _ range: Range<Int>) -> Int? {
         let n = needle.count
         guard range.count >= n else { return nil }
-        var buffer = [UInt8](repeating: 0, count: Self.windowSize + n)
+        var buffer = [UInt8](repeating: 0, count: Self.bufferSize(for: range.count, needle: n))
         var windowEnd = range.upperBound - n + 1          // match starts are < windowEnd
         while windowEnd > range.lowerBound {
             let windowStart = max(range.lowerBound, windowEnd - Self.windowSize)
@@ -95,7 +95,7 @@ public struct LiteralSearch: Sendable {
     func scan(_ tree: PieceTree, _ range: Range<Int>, onWindow: () -> Bool = { true }, _ body: (Int) -> Bool) {
         let n = needle.count
         guard n > 0, range.count >= n else { return }
-        var buffer = [UInt8](repeating: 0, count: Self.windowSize + n)
+        var buffer = [UInt8](repeating: 0, count: Self.bufferSize(for: range.count, needle: n))
         var windowStart = range.lowerBound
         var nextAllowed = range.lowerBound
         while windowStart <= range.upperBound - n {
@@ -120,6 +120,9 @@ public struct LiteralSearch: Sendable {
             windowStart = windowEnd
         }
     }
+
+    /// Window buffer size: no larger than the range, so small scans (visible-line highlights) stay cheap.
+    static func bufferSize(for rangeCount: Int, needle n: Int) -> Int { min(rangeCount, windowSize + n) }
 
     /// Copies `range` of `tree` into `buffer` (folded when case-insensitive); returns the byte count.
     private func fill(_ buffer: inout [UInt8], _ tree: PieceTree, _ range: Range<Int>) -> Int {

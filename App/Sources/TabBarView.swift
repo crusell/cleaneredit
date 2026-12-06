@@ -98,6 +98,9 @@ final class TabBarView: NSView {
         return NSRect(x: r.maxX - 24, y: r.midY - 8, width: 16, height: 16)
     }
 
+    /// Close button hit area, slightly larger than the drawn button.
+    func closeHitTest(_ i: Int, _ p: NSPoint) -> Bool { closeRect(forTab: i).insetBy(dx: -2, dy: -2).contains(p) }
+
     @objc private func showOverflow(_ sender: NSButton) {
         let menu = NSMenu()
         for (i, item) in items.enumerated() {
@@ -123,6 +126,13 @@ private final class TabStrip: NSView {
     private var pressedClose: Int?
 
     override var isFlipped: Bool { true }
+
+    private static let titleStyle: NSParagraphStyle = {
+        let para = NSMutableParagraphStyle()
+        para.lineBreakMode = .byTruncatingMiddle
+        para.alignment = .center
+        return para
+    }()
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
@@ -150,11 +160,8 @@ private final class TabStrip: NSView {
 
             let close = bar.closeRect(forTab: i)
             let font = NSFont.systemFont(ofSize: 12, weight: active ? .medium : .regular)
-            let para = NSMutableParagraphStyle()
-            para.lineBreakMode = .byTruncatingMiddle
-            para.alignment = .center
             let attrs: [NSAttributedString.Key: Any] = [
-                .font: font, .paragraphStyle: para,
+                .font: font, .paragraphStyle: Self.titleStyle,
                 .foregroundColor: active ? NSColor.labelColor : NSColor.secondaryLabelColor,
             ]
             let titleRect = NSRect(x: r.minX + 26, y: r.midY - 8, width: r.width - 52, height: 17)
@@ -191,13 +198,13 @@ private final class TabStrip: NSView {
     private func updateHover(_ p: NSPoint) {
         guard let bar else { return }
         let h = bar.tab(at: p.x)
-        let c = h.map { bar.closeRect(forTab: $0).insetBy(dx: -2, dy: -2).contains(p) } ?? false
+        let c = h.map { bar.closeHitTest($0, p) } ?? false
         if h != hover || c != hoverClose { hover = h; hoverClose = c; needsDisplay = true }
     }
 
     override func mouseDown(with event: NSEvent) {
         guard let bar, let i = bar.tab(at: point(event).x) else { return }
-        if bar.closeRect(forTab: i).insetBy(dx: -2, dy: -2).contains(point(event)) {
+        if bar.closeHitTest(i, point(event)) {
             pressedClose = i
             return
         }
@@ -221,7 +228,7 @@ private final class TabStrip: NSView {
 
     override func mouseUp(with event: NSEvent) {
         defer { dragging = nil; pressedClose = nil }
-        guard let bar, let i = pressedClose, bar.closeRect(forTab: i).insetBy(dx: -2, dy: -2).contains(point(event)) else { return }
+        guard let bar, let i = pressedClose, bar.closeHitTest(i, point(event)) else { return }
         bar.onClose?(i)
         updateHover(point(event))
     }

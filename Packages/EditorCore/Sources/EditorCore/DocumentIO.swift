@@ -47,8 +47,7 @@ public enum DocumentIO {
         var pending: ByteSource?
         var transcoded: String?
         if info.encoding == .utf8 {
-            tree = src.isMapped ? PieceTree(original: src) : PieceTree(indexing: src)
-            if src.isMapped { pending = src }
+            (tree, pending) = makeTree(src)
             if bomLength > 0 { tree = tree.deleting(0..<bomLength) }
         } else {
             let body = UnsafeRawBufferPointer(rebasing: all[bomLength...])
@@ -77,8 +76,7 @@ public enum DocumentIO {
                     try writeAll(fd, out)
                     close(fd)
                     let utf8 = try ByteSource(path: dst)
-                    tree = utf8.isMapped ? PieceTree(original: utf8) : PieceTree(indexing: utf8)
-                    if utf8.isMapped { pending = utf8 }
+                    (tree, pending) = makeTree(utf8)
                     transcoded = dst
                 } catch {
                     close(fd)
@@ -90,6 +88,11 @@ public enum DocumentIO {
         }
         return LoadedText(tree: tree, encoding: info, lineEndings: LineEndingStats.detect(in: tree), hasNUL: hasNUL,
                           pendingIndex: pending, transcodedPath: transcoded)
+    }
+
+    /// A mapped source is indexed later in the background; a small one is indexed now.
+    private static func makeTree(_ src: ByteSource) -> (PieceTree, pending: ByteSource?) {
+        src.isMapped ? (PieceTree(original: src), src) : (PieceTree(indexing: src), nil)
     }
 
     /// Writes `tree` encoded as `info` to a new file at `path` (created or truncated) and fsyncs it. The atomic
