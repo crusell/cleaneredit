@@ -119,6 +119,26 @@ Two fixes came out of measuring:
 
 No regressions against Phase 5.
 
+### Gate re-verification
+
+Same machine, from a clean state (`build/`, the generated project and `Packages/EditorCore/.build` removed):
+
+- `scripts/build.sh` passes. `scripts/test.sh` passes: 118 EditorCore + 9 `HighlighterTests` (XCTest),
+  19 SessionCore, 77 app (7 `HighlightingTests`). `testGoldenFiles` checks all 23 samples.
+- The clean resolve rewrote `originHash` in `Packages/EditorCore/Package.resolved` (pins unchanged); committed.
+- `scripts/measure-highlight.sh build/gate-measure-highlight.jsonl`:
+
+| Metric | Budget | Swift 10 MB | C 10 MB | JS 10 MB |
+|---|---|---|---|---|
+| Keystroke to frame with reparses, p99 (max) | < 8 ms | 0.95 (1.00) ms | 0.71 (0.89) ms | 0.51 (0.84) ms |
+| Frame with a fresh query, p99 | < 8.3 ms | 0.99 ms | 0.71 ms | 0.55 ms |
+| Scroll, CPU frame p99 | < 8.3 ms | 1.56 ms | 1.64 ms | 1.77 ms |
+| Regular file bench, keystroke p99 | < 8 ms | 1.27 ms | 2.13 ms | 1.98 ms |
+| Footprint with tree (cumulative) | — | 211 MB | 479 MB | 596 MB |
+
+- Bundle 14,160 KB, binary 11,344 KB (arm64). Empty window footprint 34.7 MB.
+- `HighlightPerfTests` (release): parse 1303 / 800 / 907 ms (Swift / C / JS), tree 427 / 257 / 368 MB malloc.
+
 ## Deviations from PLAN
 
 - **Grammars are vendored, not SwiftPM dependencies.** Their manifests pull a third-party package
