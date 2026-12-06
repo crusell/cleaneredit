@@ -27,7 +27,7 @@ The large-file requirement forces a custom editor view in every stack. Given tha
 
 ## 2. Scope
 
-**In v1:** tabs (one window), large files with full editing, hot exit, multiple cursors, regex find/replace (PCRE2 with JIT), command palette, go-to-line, open folder with sidebar, quick-open and find in files, minimap (setting), syntax highlighting (22 languages), Markdown aids and optional live preview, light/dark, encoding and line-ending handling, sandboxed, Sparkle updates.
+**In v1:** multiple windows, each with tabs and an optional folder, large files with full editing, hot exit, multiple cursors, regex find/replace (PCRE2 with JIT), command palette, go-to-line, open folder with sidebar, quick-open and find in files, minimap (setting), syntax highlighting (22 languages), Markdown aids and optional live preview, light/dark, encoding and line-ending handling, sandboxed, Sparkle updates.
 
 **Out of scope for v1:**
 
@@ -36,7 +36,6 @@ The large-file requirement forces a custom editor view in every stack. Given tha
 | Plugins, extension API, scripting | Also incompatible with a lean sandboxed app |
 | LSP, autocomplete, diagnostics | |
 | Git integration, diff view | |
-| Multiple windows | One window with tabs; may come later |
 | Terminal, build systems, command-line launcher tool | `open -a CleanerEdit file` works |
 | Split panes, code folding | |
 | Snippets, macros, Vim/Emacs modes | |
@@ -160,7 +159,7 @@ A hybrid (NSTextView for small files, custom view for large) was considered and 
 
 - AppKit, no storyboard, no SwiftUI on the launch path (SwiftUI acceptable for Settings).
 - No `NSDocument`: its autosave and reading model assume whole-file loads. A small own document model, plus `NSDocumentController.noteNewRecentDocumentURL` for the Open Recent menu.
-- One window, minimal custom tab bar (dirty dot, close, reorder, overflow). Only the active tab's buffer is opened at launch; others load on first activation.
+- Multiple windows (3.13), each with a minimal custom tab bar (dirty dot, close, reorder, overflow). Only the active tab's buffer is opened at launch; others load on first activation.
 - Command palette: static command table, small fuzzy matcher. `:123` goes to a line, `#` lists Markdown headings, plain text filters commands and tabs.
 - Status bar: line/column, selection count, encoding, line endings, syntax, large-file indicator.
 
@@ -198,6 +197,15 @@ Speed and low RAM are the top requirements; every feature has to fit the budget 
 
 **Startup**
 - No nibs or storyboards, static C libraries, grammars initialized on first use, Sparkle loaded after the first frame, the session manifest read before anything else.
+
+### 3.13 Windows
+
+- File > New Window (Cmd-Shift-N). Open file/folder goes to the current window; Open in New Window (Option-Cmd-O, and Option held in the open panel or on Finder drops) opens a new one. Opening a folder in a window that already has one asks: replace or new window.
+- Each window owns its tab bar, its optional folder (sidebar, quick-open and find-in-files scope) and its own find state. Opening a file that is already open in another window focuses that tab instead of duplicating the buffer.
+- Tabs drag between windows and out to a new window; the buffer moves as-is (unsaved content, undo, selections, scroll).
+- Window menu lists windows; standard Cmd-` cycling and full-screen work.
+- Session manifest stores every window (frame, screen, full-screen state, folder bookmark, tabs, active tab); restore recreates them all, with only each window's active tab loaded.
+- RAM: the Metal device, pipeline state, glyph atlases, fonts and shaped-line caches are shared by all windows. Per-window cost is the drawable and a small amount of state; drawables are released for minimized or fully occluded windows (`NSWindow.occlusionState`) and recreated on show.
 
 ---
 
@@ -365,7 +373,8 @@ Reference machine: base Apple silicon MacBook Air, release build, sandboxed, war
 | **5. Folders** | Open folder, sidebar, FolderIndex with FSEvents, quick-open, find/replace in files, folder in session. | Folder budgets pass on a 100k-file fixture. External create/rename/delete shows in the tree within 1 s. Find in files includes unsaved edits. Folder and its tabs return after `kill -9`. |
 | **6. Syntax highlighting** | tree-sitter, 22 grammars, thresholds, theme colors. | Golden-file highlight tests pass per language. Keystroke budget holds in a 10 MB source file. Bundle < 20 MB. |
 | **7. Markdown** | Editing aids, lazy preview, scroll sync, images via folder access. | cmark-gfm spec tests pass through our pipeline. Cold-start budget unchanged with preview off. Typing in a 1 MB Markdown file with preview on stays within the keystroke budget. Remote image in a document is not fetched. |
-| **8. Release** | Full VoiceOver pass, Settings, document types, privacy manifest, acknowledgements, Sparkle appcast pipeline, public repo, release perf gate. | VoiceOver can read, navigate and edit. Notarized DMG installs on a clean macOS 26 machine and updates itself from version N to N+1 via Sparkle. Full budget table and 8-hour soak test pass. |
+| **8. Windows** | Multiple windows per 3.13: new window, open files/folders in a new or current window, drag tabs between windows and out to new ones, per-window folder and sidebar, Window menu, session restores all windows. | `kill -9` harness with 3 windows (each with a folder and dirty/untitled tabs) restores everything. Moving a dirty tab between windows keeps its content and undo. Each extra empty window adds < 15 MB footprint. |
+| **9. Release** | Full VoiceOver pass, Settings, document types, privacy manifest, acknowledgements, Sparkle appcast pipeline, public repo, release perf gate. | VoiceOver can read, navigate and edit. Notarized DMG installs on a clean macOS 26 machine and updates itself from version N to N+1 via Sparkle. Full budget table and 8-hour soak test pass. |
 
 Order rationale: Phase 0 attacks what could invalidate the design (render speed, hand-built text input, sandbox assumptions). The buffer is large-file-capable from Phase 1; Phase 3 hardens rather than retrofits.
 
@@ -395,7 +404,7 @@ Order rationale: Phase 0 attacks what could invalidate the design (render speed,
 | Question | Decision |
 |---|---|
 | Large-file editing | Full editing of multi-GB files (Phase 3 as planned) |
-| Tabs and windows | Custom tab bar, one window in v1 |
+| Tabs and windows | Custom tab bar; multiple windows in v1 (added later, Phase 8) |
 | Distribution | Direct only for now: notarized DMG + Sparkle 2. Sandbox kept so an App Store build stays possible |
 | Regex JIT | On (`allow-jit` entitlement) |
 | Languages | 22: the original 16 plus XML, C#, Java, Kotlin, PHP, Ruby |
