@@ -33,8 +33,9 @@ final class HighlighterTests: XCTestCase {
             h.update(PieceTree(bytes))
             h.parseNow()
             XCTAssertFalse(h.treeHasError, "\(name) has syntax errors")
-            let golden = Self.render(bytes, h.kinds(in: 0..<bytes.count))
-            let kinds = Set(h.kinds(in: 0..<bytes.count))
+            let all = h.kinds(in: 0..<bytes.count)
+            let golden = Self.render(bytes, all)
+            let kinds = Set(all)
             XCTAssertGreaterThanOrEqual(kinds.count, 4, "\(name): too few highlight kinds \(kinds)")
             let goldenURL = sourceDir.appendingPathComponent(name + ".golden")
             if update {
@@ -131,8 +132,10 @@ final class HighlighterTests: XCTestCase {
         // Ambiguous insertions ("l" into "ll") stay consistent: equal prefix + suffix cover the rest.
         r = Highlighter.changedRange(a, a.inserting(Array("l".utf8), at: 3))
         XCTAssertEqual(r.oldEnd - r.start, 0); XCTAssertEqual(r.newEnd - r.start, 1)
-        XCTAssertEqual(Highlighter.changedRange(a, PieceTree(Array("hello world".utf8))).newEnd, 0 + 0 + Highlighter.changedRange(a, a).newEnd)
         r = Highlighter.changedRange(a, a)
+        XCTAssertEqual(r.oldEnd, r.start); XCTAssertEqual(r.newEnd, r.start)
+        // Equal text in separate storage (no shared pieces): also no change.
+        r = Highlighter.changedRange(a, PieceTree(Array("hello world".utf8)))
         XCTAssertEqual(r.oldEnd, r.start); XCTAssertEqual(r.newEnd, r.start)
     }
 

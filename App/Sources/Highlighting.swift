@@ -19,6 +19,12 @@ final class HighlightReader {
         generation = highlighter.generation
     }
 
+    /// The cached reader if it still matches `h`'s text and tree, else a new one.
+    static func current(_ cached: HighlightReader?, for h: Highlighter) -> HighlightReader {
+        if let cached, cached.highlighter === h, cached.generation == h.generation { return cached }
+        return HighlightReader(h)
+    }
+
     /// Queries `range` (the visible lines) in one go, unless it is already covered or too large.
     func prepare(_ range: Range<Int>) {
         guard highlighter.hasTree, !range.isEmpty, range.count <= Self.maxSpan else { return }

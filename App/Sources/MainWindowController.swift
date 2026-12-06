@@ -936,13 +936,18 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
 
     // MARK: Syntax (PLAN 3.7)
 
+    /// Syntax menu tags (MainMenu): -2 Automatic, -1 Plain Text, else the language's index.
+    private static func syntaxOverride(tag: Int) -> SyntaxLanguage?? {
+        switch tag {
+        case -2: nil
+        case -1: .some(nil)
+        default: .some(SyntaxLanguage.allCases[tag])
+        }
+    }
+
     @objc func setSyntax(_ sender: NSMenuItem) {
         guard let doc = activeDocument else { return }
-        switch sender.tag {
-        case -2: doc.syntaxOverride = nil
-        case -1: doc.syntaxOverride = .some(nil)
-        default: doc.syntaxOverride = .some(SyntaxLanguage.allCases[sender.tag])
-        }
+        doc.syntaxOverride = Self.syntaxOverride(tag: sender.tag)
         editorView.minimap.invalidate()
         editorView.needsDisplay = true
     }
@@ -983,13 +988,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         case #selector(selectNextTab(_:)), #selector(selectPreviousTab(_:)):
             return tabs.count > 1
         case #selector(setSyntax(_:)):
-            let o = activeDocument?.syntaxOverride
-            let on = switch item.tag {
-            case -2: o == nil
-            case -1: o == .some(nil)
-            default: o == .some(SyntaxLanguage.allCases[item.tag])
-            }
-            item.state = on ? .on : .off
+            item.state = activeDocument?.syntaxOverride == Self.syntaxOverride(tag: item.tag) ? .on : .off
             return activeDocument != nil
         case #selector(reopenWithEncoding(_:)):
             item.state = activeDocument?.encoding.encoding == TextEncoding.allCases[item.tag] ? .on : .off

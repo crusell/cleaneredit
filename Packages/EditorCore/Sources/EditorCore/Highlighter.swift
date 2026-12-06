@@ -41,6 +41,8 @@ public final class Highlighter: @unchecked Sendable {
     private let cursor = QueryCursor()
     private var matchers: [ObjectIdentifier: PCRE2Matcher] = [:]
     private var inline: (snapshot: PieceTree, ranges: [TSRange], tree: SyntaxTree)?
+    /// The language's grammar and queries, looked up once (queries run every frame).
+    private lazy var grammar = Grammar.load(language)
 
     public init(language: SyntaxLanguage, deliveryQueue: DispatchQueue = .main) {
         self.language = language
@@ -97,9 +99,9 @@ public final class Highlighter: @unchecked Sendable {
     /// Parses now on the calling thread (tests, measurements): the tree then matches the last `update`.
     public func parseNow() {
         guard let text = snapshot, text.byteCount <= Self.sizeLimit else { return }
-        let t0 = Perf.now()
+        let t0 = nowMs()
         tree = Self.parse(language, text, old: treeIsFresh ? nil : tree)
-        lastParseMs = (Perf.now() - t0) * 1000
+        lastParseMs = nowMs() - t0
         treeIsFresh = tree != nil
         inline = nil
         generation &+= 1
@@ -112,9 +114,9 @@ public final class Highlighter: @unchecked Sendable {
         reparseNeeded = false
         let lang = language, old = tree?.copy(), queue = deliveryQueue
         parseQueue.async { [weak self] in
-            let t0 = Perf.now()
+            let t0 = nowMs()
             let result = Self.parse(lang, text, old: old)
-            let ms = (Perf.now() - t0) * 1000
+            let ms = nowMs() - t0
             guard let self else { return }
             queue.async { self.parsed(result, text: text, ms: ms) }
         }
@@ -214,7 +216,7 @@ public final class Highlighter: @unchecked Sendable {
     /// Highlight kind of each byte of `range` (`.plain` where nothing applies). Runs the highlight query over that
     /// range only. Empty if there is no tree yet.
     public func kinds(in range: Range<Int>) -> [HighlightKind] {
-        guard let tree, let text = snapshot, let g = Grammar.load(language) else { return [] }
+        guard let tree, let text = snapshot, let g = grammar else { return [] }
         let r = range.clamped(to: 0..<text.byteCount)
         guard !r.isEmpty else { return [] }
         var out = [HighlightKind](repeating: .plain, count: r.count)
@@ -579,10 +581,4 @@ public func setGrammarCacheDirectory(_ path: String) {
     ce_grammar_set_cache_directory(path)
 }
 
-private enum Perf {
-    static func now() -> Double {
-        var t = timespec()
-        clock_gettime(CLOCK_MONOTONIC_RAW, &t)
-        return Double(t.tv_sec) + Double(t.tv_nsec) / 1e9
-    }
-}
+private func nowMs() -> Double { Double(clock_gettime_nsec_np(CLOCK_UPTIME_RAW)) / 1e6 }

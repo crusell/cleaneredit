@@ -69,11 +69,9 @@ final class Minimap {
         let buffer = view.buffer
         let h = view.document.highlighter
         h?.update(view.tree)
-        if let h, highlights?.highlighter !== h || highlights?.generation != h.generation {
-            highlights = HighlightReader(h)
-            lines = []
-        } else if h == nil, highlights != nil {
-            highlights = nil
+        let reader = h.map { HighlightReader.current(highlights, for: $0) }
+        if reader !== highlights {
+            highlights = reader
             lines = []
         }
         if cachedVersion != buffer.version || cachedBuffer !== buffer || markSearch !== view.findHighlight {

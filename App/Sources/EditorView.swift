@@ -501,8 +501,9 @@ final class EditorView: NSView {
     func highlightReader() -> HighlightReader? {
         guard let h = document.highlighter else { highlights = nil; return nil }
         h.update(tree)
-        if highlights?.highlighter !== h || highlights?.generation != h.generation { highlights = HighlightReader(h) }
-        return highlights
+        let reader = HighlightReader.current(highlights, for: h)
+        highlights = reader
+        return reader
     }
 
     private func appendRangeQuads(_ range: Range<Int>, color: UInt32, underline: Bool, into quads: inout [Quad]) {
