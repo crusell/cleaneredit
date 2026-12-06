@@ -59,9 +59,41 @@ def json_fixture(path, size):
         f.write(tail + b"]}")
 
 
+def encoding_corpus(out):
+    """Small mixed-encoding samples (PLAN 7) for the Phase 1 round-trip test (EditorCore EncodingTests also
+    round-trips everything in Fixtures/encodings/). Always rewritten; a few KB in total."""
+    d = os.path.join(out, "encodings")
+    os.makedirs(d, exist_ok=True)
+    text = "Plain ASCII line\nCaf\u00e9 na\u00efve \u2014 \u201cquotes\u201d \u20ac5\n\u65e5\u672c\u8a9e \U0001F600\nlast line"
+    latin = "Caf\u00e9 na\u00efve r\u00e9sum\u00e9 \u00a9 \u00bd\n\u00c5ngstr\u00f6m\n"
+    big = ("2026-12-06 INFO caf\u00e9 \u65e5\u672c \U0001F600 line\r\n" * 300000)
+    samples = {
+        "utf8.txt": text.encode("utf-8"),
+        "utf8-bom.txt": b"\xef\xbb\xbf" + text.encode("utf-8"),
+        "utf16le-bom.txt": b"\xff\xfe" + text.encode("utf-16-le"),
+        "utf16be-bom.txt": b"\xfe\xff" + text.encode("utf-16-be"),
+        "utf16le-nobom.txt": "Hello UTF-16 without a BOM\r\nsecond line\r\n".encode("utf-16-le"),
+        "latin1.txt": latin.encode("latin-1"),
+        "cp1252.txt": latin.encode("latin-1") + b"\x93q\x94 \x805 \x96 \x81\x8d\x8f\x90\x9d\n",
+        "crlf.txt": b"first\r\nsecond\r\nthird\r\n",
+        "cr-only.txt": b"classic\rmac\rline endings\r",
+        "mixed-endings.txt": b"lf\ncrlf\r\ncr\rlf again\n\r\n\n\rend",
+        "invalid-utf8.txt": "valid \u00e9 \u65e5\u672c then invalid: ".encode("utf-8")
+            + b"\xff\xfe\xc0\xaf\xed\xa0\x80\xf8\x80 \xe2\x82\n" + "more \u00fc\n".encode("utf-8") + b"\x80",
+        "empty.txt": b"",
+        "large-utf8-crlf.txt": big.encode("utf-8") + b"\xff\n",
+        "large-utf16le-bom.txt": b"\xff\xfe" + big.encode("utf-16-le"),
+    }
+    for name, data in samples.items():
+        with open(os.path.join(d, name), "wb") as f:
+            f.write(data)
+    print("done %s (%d files)" % (d, len(samples)))
+
+
 def main():
     out = sys.argv[1]
     force = "--force" in sys.argv
+    encoding_corpus(out)
     specs = [("log-1g.log", GB, log_fixture), ("single-line-500m.json", 500 * MB, json_fixture)]
     for name, size, fn in specs:
         path = os.path.join(out, name)

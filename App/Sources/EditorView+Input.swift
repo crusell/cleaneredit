@@ -57,12 +57,19 @@ extension EditorView: @MainActor NSTextInputClient {
 
     // MARK: Editing entry points
 
+    /// False (with a beep) when the document is read-only (NUL bytes, PLAN 3.9).
+    func canEdit() -> Bool {
+        if document.isReadOnly { NSSound.beep(); return false }
+        return true
+    }
+
     func textChanged() {
         goalX = nil
         resnapAnchor()
         revealCaret()
         startCaretBlink()
         NSAccessibility.post(element: self, notification: .valueChanged)
+        onStateChange?()
     }
 
     func selectionChanged(keepGoal: Bool = false) {
@@ -75,24 +82,33 @@ extension EditorView: @MainActor NSTextInputClient {
         startCaretBlink()
         inputContext?.invalidateCharacterCoordinates()
         NSAccessibility.post(element: self, notification: .selectedTextChanged)
+        onStateChange?()
+    }
+
+    /// Replaces the selection with typed or pasted text (`kind` decides undo grouping).
+    func replaceSelection(with bytes: [UInt8], kind: EditKind, name: String? = nil) {
+        guard canEdit() else { return }
+        buffer.replace(with: bytes, kind: kind, name: name)
+        textChanged()
     }
 
     // MARK: NSTextInputClient
 
     func insertText(_ string: Any, replacementRange: NSRange) {
+        guard canEdit() else { markedBytes = nil; return }
         let range = targetRange(replacementRange)
         markedBytes = nil
-        buffer.replace(range, with: Array(plainString(string).utf8))
+        buffer.replace(range, with: Array(plainString(string).utf8), kind: .typing)
         textChanged()
     }
 
     func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+        guard canEdit() else { return }
         let range = targetRange(replacementRange)
         let bytes = Array(plainString(string).utf8)
-        buffer.replace(range, with: bytes)
-        markedBytes = bytes.isEmpty ? nil : range.lowerBound..<(range.lowerBound + bytes.count)
         let sel = byteRange(selectedRange, in: TextWindow(bytes: bytes, at: range.lowerBound))
-        buffer.selection = Selection(anchor: sel.lowerBound, head: sel.upperBound)
+        buffer.replace(range, with: bytes, kind: .typing, selectionAfter: Selection(anchor: sel.lowerBound, head: sel.upperBound))
+        markedBytes = bytes.isEmpty ? nil : range.lowerBound..<(range.lowerBound + bytes.count)
         textChanged()
     }
 
@@ -153,14 +169,52 @@ extension EditorView: @MainActor NSTextInputClient {
         if selector != #selector(doCommand(by:)), responds(to: selector) { perform(selector, with: nil) }
     }
 
-    override func insertNewline(_ sender: Any?) { insertText("\n", replacementRange: NSRange(location: NSNotFound, length: 0)) }
-    override func insertTab(_ sender: Any?) { insertText("\t", replacementRange: NSRange(location: NSNotFound, length: 0)) }
-    override func deleteBackward(_ sender: Any?) { buffer.deleteBackward(); textChanged() }
-    override func deleteForward(_ sender: Any?) { buffer.deleteForward(); textChanged() }
+    private static let noRange = NSRange(location: NSNotFound, length: 0)
+
+    override func insertNewline(_ sender: Any?) {
+        replaceSelection(with: document.newlineStyle.bytes, kind: .typing)
+    }
+    override func insertLineBreak(_ sender: Any?) { insertNewline(sender) }
+    override func insertNewlineIgnoringFieldEditor(_ sender: Any?) { insertNewline(sender) }
+    override func insertTab(_ sender: Any?) { insertText("\t", replacementRange: Self.noRange) }
+    override func insertTabIgnoringFieldEditor(_ sender: Any?) { insertTab(sender) }
+    override func deleteBackward(_ sender: Any?) { guard canEdit() else { return }; buffer.deleteBackward(); textChanged() }
+    override func deleteBackwardByDecomposingPreviousCharacter(_ sender: Any?) { deleteBackward(sender) }
+    override func deleteForward(_ sender: Any?) { guard canEdit() else { return }; buffer.deleteForward(); textChanged() }
+    override func deleteWordBackward(_ sender: Any?) { deleteTo(buffer.wordStart(before: buffer.selection.head)) }
+    override func deleteWordForward(_ sender: Any?) { deleteTo(buffer.wordEnd(after: buffer.selection.head)) }
+    override func deleteToBeginningOfLine(_ sender: Any?) { deleteTo(currentLineStart()) }
+    override func deleteToEndOfLine(_ sender: Any?) {
+        let head = buffer.selection.head
+        let end = lineBounds(currentLineStart()).end
+        // At the end of a line, delete the line break (like NSTextView).
+        deleteTo(end == head ? buffer.nextCaret(after: head) : end)
+    }
+    override func deleteToBeginningOfParagraph(_ sender: Any?) { deleteToBeginningOfLine(sender) }
+    override func deleteToEndOfParagraph(_ sender: Any?) { deleteToEndOfLine(sender) }
+
+    private func deleteTo(_ target: Int) {
+        guard canEdit() else { return }
+        buffer.delete(to: target)
+        textChanged()
+    }
+
     override func moveLeft(_ sender: Any?) { buffer.moveLeft(); selectionChanged() }
     override func moveRight(_ sender: Any?) { buffer.moveRight(); selectionChanged() }
+    override func moveBackward(_ sender: Any?) { moveLeft(sender) }
+    override func moveForward(_ sender: Any?) { moveRight(sender) }
     override func moveLeftAndModifySelection(_ sender: Any?) { buffer.moveLeft(extend: true); selectionChanged() }
     override func moveRightAndModifySelection(_ sender: Any?) { buffer.moveRight(extend: true); selectionChanged() }
+    override func moveBackwardAndModifySelection(_ sender: Any?) { moveLeftAndModifySelection(sender) }
+    override func moveForwardAndModifySelection(_ sender: Any?) { moveRightAndModifySelection(sender) }
+    override func moveWordLeft(_ sender: Any?) { moveWord(forward: false, extend: false) }
+    override func moveWordRight(_ sender: Any?) { moveWord(forward: true, extend: false) }
+    override func moveWordBackward(_ sender: Any?) { moveWord(forward: false, extend: false) }
+    override func moveWordForward(_ sender: Any?) { moveWord(forward: true, extend: false) }
+    override func moveWordLeftAndModifySelection(_ sender: Any?) { moveWord(forward: false, extend: true) }
+    override func moveWordRightAndModifySelection(_ sender: Any?) { moveWord(forward: true, extend: true) }
+    override func moveWordBackwardAndModifySelection(_ sender: Any?) { moveWord(forward: false, extend: true) }
+    override func moveWordForwardAndModifySelection(_ sender: Any?) { moveWord(forward: true, extend: true) }
     override func moveUp(_ sender: Any?) { moveVertically(-1, extend: false) }
     override func moveDown(_ sender: Any?) { moveVertically(1, extend: false) }
     override func moveUpAndModifySelection(_ sender: Any?) { moveVertically(-1, extend: true) }
@@ -171,22 +225,136 @@ extension EditorView: @MainActor NSTextInputClient {
     override func moveToRightEndOfLine(_ sender: Any?) { moveToLineEdge(end: true, extend: false) }
     override func moveToBeginningOfLineAndModifySelection(_ sender: Any?) { moveToLineEdge(end: false, extend: true) }
     override func moveToEndOfLineAndModifySelection(_ sender: Any?) { moveToLineEdge(end: true, extend: true) }
+    override func moveToLeftEndOfLineAndModifySelection(_ sender: Any?) { moveToLineEdge(end: false, extend: true) }
+    override func moveToRightEndOfLineAndModifySelection(_ sender: Any?) { moveToLineEdge(end: true, extend: true) }
+    override func moveToBeginningOfParagraph(_ sender: Any?) { moveToLineEdge(end: false, extend: false) }
+    override func moveToEndOfParagraph(_ sender: Any?) { moveToLineEdge(end: true, extend: false) }
+    override func moveToBeginningOfParagraphAndModifySelection(_ sender: Any?) { moveToLineEdge(end: false, extend: true) }
+    override func moveToEndOfParagraphAndModifySelection(_ sender: Any?) { moveToLineEdge(end: true, extend: true) }
+    override func moveParagraphBackwardAndModifySelection(_ sender: Any?) { moveToLineEdge(end: false, extend: true) }
+    override func moveParagraphForwardAndModifySelection(_ sender: Any?) { moveToLineEdge(end: true, extend: true) }
     override func moveToBeginningOfDocument(_ sender: Any?) { buffer.setCaret(0); selectionChanged() }
     override func moveToEndOfDocument(_ sender: Any?) { buffer.setCaret(tree.byteCount); selectionChanged() }
+    override func moveToBeginningOfDocumentAndModifySelection(_ sender: Any?) { buffer.move(to: 0, extend: true); selectionChanged() }
+    override func moveToEndOfDocumentAndModifySelection(_ sender: Any?) { buffer.move(to: tree.byteCount, extend: true); selectionChanged() }
     override func pageDown(_ sender: Any?) { moveVertically(visibleRowCount, extend: false) }
     override func pageUp(_ sender: Any?) { moveVertically(-visibleRowCount, extend: false) }
+    override func pageDownAndModifySelection(_ sender: Any?) { moveVertically(visibleRowCount, extend: true) }
+    override func pageUpAndModifySelection(_ sender: Any?) { moveVertically(-visibleRowCount, extend: true) }
     override func scrollPageDown(_ sender: Any?) { scroll(by: CGSize(width: 0, height: bounds.height * 0.9)); needsDisplay = true }
     override func scrollPageUp(_ sender: Any?) { scroll(by: CGSize(width: 0, height: -bounds.height * 0.9)); needsDisplay = true }
+    override func scrollLineDown(_ sender: Any?) { scroll(by: CGSize(width: 0, height: style.rowHeight)); needsDisplay = true }
+    override func scrollLineUp(_ sender: Any?) { scroll(by: CGSize(width: 0, height: -style.rowHeight)); needsDisplay = true }
+    override func scrollToBeginningOfDocument(_ sender: Any?) { scrollTo(offset: 0) }
+    override func scrollToEndOfDocument(_ sender: Any?) { scrollTo(offset: tree.byteCount) }
+    override func centerSelectionInVisibleArea(_ sender: Any?) {
+        scrollTo(offset: buffer.selection.head)
+        scroll(by: CGSize(width: 0, height: -bounds.height / 2))
+        needsDisplay = true
+    }
     override func selectAll(_ sender: Any?) {
         buffer.selection = Selection(anchor: 0, head: tree.byteCount)
         selectionChanged()
+    }
+    override func selectLine(_ sender: Any?) { selectLine(at: buffer.selection.head); selectionChanged() }
+    override func selectWord(_ sender: Any?) { selectWord(at: buffer.selection.head); selectionChanged() }
+    override func cancelOperation(_ sender: Any?) {
+        // Esc: let the window close the find bar.
+        _ = NSApp.sendAction(#selector(MainWindowController.closeFindBar(_:)), to: nil, from: self)
+    }
+
+    private func moveWord(forward: Bool, extend: Bool) {
+        let sel = buffer.selection
+        if !extend && !sel.isEmpty {
+            // Like NSTextView: a word move starts from the selection edge in the direction of travel.
+            buffer.setCaret(forward ? sel.range.upperBound : sel.range.lowerBound)
+        }
+        let head = buffer.selection.head
+        buffer.move(to: forward ? buffer.wordEnd(after: head) : buffer.wordStart(before: head), extend: extend)
+        selectionChanged()
+    }
+
+    /// Selects the line containing `offset`, with its line break.
+    private func selectLine(at offset: Int) {
+        let start = tree.lineStart(containing: offset) ?? offset
+        let (end, next) = lineBounds(start)
+        buffer.selection = Selection(anchor: start, head: next ?? end)
+    }
+
+    private func selectWord(at offset: Int) {
+        let r = buffer.wordRange(at: offset)
+        buffer.selection = Selection(anchor: r.lowerBound, head: r.upperBound)
+    }
+
+    private func currentLineStart() -> Int {
+        let head = buffer.selection.head
+        return tree.lineStart(containing: head) ?? head
+    }
+
+    // MARK: Undo and clipboard
+
+    @objc func undo(_ sender: Any?) {
+        guard canEdit(), document.undo() else { return }
+        markedBytes = nil
+        textChanged()
+    }
+
+    @objc func redo(_ sender: Any?) {
+        guard canEdit(), document.redo() else { return }
+        markedBytes = nil
+        textChanged()
+    }
+
+    /// Selection as a string for the pasteboard. Invalid UTF-8 bytes become U+FFFD there.
+    private func selectedString() -> String? {
+        let r = buffer.selection.range
+        guard !r.isEmpty else { return nil }
+        return String(decoding: tree.copyBytes(r), as: UTF8.self)
+    }
+
+    @objc func copy(_ sender: Any?) {
+        guard let s = selectedString() else { return }
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setString(s, forType: .string)
+    }
+
+    @objc func cut(_ sender: Any?) {
+        guard canEdit(), !buffer.selection.isEmpty else { return }
+        copy(sender)
+        buffer.replace(with: [], kind: .other, name: "Cut")
+        textChanged()
+    }
+
+    /// Pasted line breaks take the document's style (PLAN 3.9: new lines use the majority style).
+    @objc func paste(_ sender: Any?) {
+        guard let s = NSPasteboard.general.string(forType: .string) else { return }
+        replaceSelection(with: Array(s.utf8).normalizingLineEndings(to: document.newlineStyle), kind: .other, name: "Paste")
+    }
+
+    @objc func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        switch item.action {
+        case #selector(undo(_:)):
+            item.title = buffer.undoName.map { "Undo \($0)" } ?? "Undo"
+            return buffer.canUndo && !document.isReadOnly
+        case #selector(redo(_:)):
+            item.title = buffer.redoName.map { "Redo \($0)" } ?? "Redo"
+            return buffer.canRedo && !document.isReadOnly
+        case #selector(copy(_:)):
+            return !buffer.selection.isEmpty
+        case #selector(cut(_:)):
+            return !buffer.selection.isEmpty && !document.isReadOnly
+        case #selector(paste(_:)):
+            return !document.isReadOnly && NSPasteboard.general.availableType(from: [.string]) != nil
+        default:
+            return true
+        }
     }
 
     private var visibleRowCount: Int { max(1, Int(bounds.height / style.rowHeight) - 1) }
 
     private func moveToLineEdge(end: Bool, extend: Bool) {
-        let head = buffer.selection.head
-        let start = tree.lineStart(containing: head) ?? head
+        let start = currentLineStart()
         buffer.move(to: end ? lineBounds(start).end : start, extend: extend)
         selectionChanged()
     }
@@ -242,7 +410,12 @@ extension EditorView: @MainActor NSTextInputClient {
     override func mouseDown(with event: NSEvent) {
         window?.makeFirstResponder(self)
         guard let o = byteOffset(at: convert(event.locationInWindow, from: nil)) else { return }
-        buffer.move(to: o, extend: event.modifierFlags.contains(.shift))
+        switch event.clickCount {
+        case 2: selectWord(at: o)
+        case 3...: selectLine(at: o)
+        default:
+            buffer.move(to: o, extend: event.modifierFlags.contains(.shift))
+        }
         selectionChanged()
     }
 

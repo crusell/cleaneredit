@@ -1,38 +1,97 @@
+import AppKit
 import EditorCore
 import Foundation
+import os
 
-/// An open buffer: piece tree over the (cloned) original plus the edit state. No NSDocument (PLAN 3.10).
+/// An open buffer: piece tree over the (cloned) original plus edit state, encoding and line endings.
+/// No NSDocument (PLAN 3.10). Saving is atomic through the item-replacement directory (PLAN 3.2); an
+/// `NSFilePresenter` reports external changes, moves and deletions (PLAN 3.2, 4).
 @MainActor
 final class Document {
-    let url: URL?
+    private(set) var url: URL?
     let buffer: EditBuffer
+    private(set) var encoding: EncodingInfo = .utf8
+    private(set) var lineEndings = LineEndingStats()
+    /// NUL bytes in the first block: probably binary, so editing is disabled (PLAN 3.9).
+    private(set) var isReadOnly = false
+    /// The file was deleted on disk while open; the text is kept and counts as unsaved.
+    private(set) var isMissingOnDisk = false
+    /// Changed on disk while the buffer had unsaved edits; the window asks what to do.
+    private(set) var hasExternalConflict = false
     /// Path of the APFS clone in the container, when the original was large enough to map.
     private(set) var clonePath: String?
-    /// Called after text or line-index changes.
+    /// Container file with the transcoded text of a large non-UTF-8 file.
+    private(set) var transcodedPath: String?
+    private(set) var isLarge = false
+
+    /// Text changed outside the editor view (line index ready, reload). Set by the view showing the document.
     var onChange: (() -> Void)?
+    /// Name, dirty state, encoding, conflict or file state changed. Set by the window.
+    var onStateChange: (() -> Void)?
+
     private(set) var lineIndexMs: Double?
     /// Time spent in `init(url:)` (clone + map + tree), for measurements.
     private(set) var openMs: Double = 0
 
+    private let presenter = FilePresenter()
+    private var accessingURL: URL?
+    private var diskStamp: DiskStamp?
+    /// One per source: a reload starts a new index, and the old one still fills in the undo snapshots over its source.
+    private var indexTasks: [Task<Void, Never>] = []
+    private var presenting = false
+
     var displayName: String { url?.lastPathComponent ?? "Untitled" }
     var tree: PieceTree { buffer.tree }
+    var isDirty: Bool { buffer.isDirty || isMissingOnDisk }
+    /// Style for new lines: the document's majority line ending (PLAN 3.9).
+    var newlineStyle: LineEnding { lineEndings.majority }
 
     init() {
-        url = nil
         buffer = EditBuffer(tree: PieceTree([UInt8]()))
     }
 
     /// Opens `url`. Large files are cloned into the container and the clone is mapped (PLAN 3.2); if cloning
     /// fails (other volume, network share) the original is mapped directly. The line index runs in the background.
-    init(url: URL) throws {
-        self.url = url
+    init(url: URL, encoding forced: TextEncoding? = nil) throws {
         let start = Perf.now()
+        if url.startAccessingSecurityScopedResource() { accessingURL = url }
+        let loaded: Loaded
+        do { loaded = try Document.load(url, encoding: forced) } catch {
+            accessingURL?.stopAccessingSecurityScopedResource()
+            throw error
+        }
+        buffer = EditBuffer(tree: loaded.text.tree)
+        self.url = url
+        apply(loaded)
+        openMs = Perf.ms(Perf.now() - start)
+        startPresenting()
+    }
+
+    /// Stops file presentation and security-scoped access (tab closed).
+    func close() {
+        for t in indexTasks { t.cancel() }
+        if presenting { NSFileCoordinator.removeFilePresenter(presenter) }
+        presenting = false
+        accessingURL?.stopAccessingSecurityScopedResource()
+        accessingURL = nil
+    }
+
+    // MARK: Loading
+
+    private struct Loaded {
+        let text: LoadedText
+        let clone: String?
+        let stamp: DiskStamp?
+    }
+
+    private static func load(_ url: URL, encoding: TextEncoding?) throws -> Loaded {
         // Resolved so a symlink's size is its target's and the clone is of the target, not of the link.
         let path = url.resolvingSymlinksInPath().path
-        let size = (try FileManager.default.attributesOfItem(atPath: path)[.size] as? NSNumber)?.intValue ?? 0
+        let stamp = DiskStamp(path: path)
         var mapPath = path
         var clone: String?
-        if size >= ByteSource.smallFileLimit, let dir = Document.buffersDirectory() {
+        let dir = buffersDirectory()
+        if (stamp?.size ?? 0) >= ByteSource.smallFileLimit, let dir {
             let dst = dir.appendingPathComponent(UUID().uuidString + ".orig").path
             do {
                 try FileClone.clone(path, to: dst)
@@ -42,46 +101,191 @@ final class Document {
                 Perf.log.info("clone failed (\(error.code)), mapping original")
             }
         }
-        clonePath = clone
-        let source: ByteSource
         do {
-            source = try ByteSource(path: mapPath)
+            let text = try DocumentIO.load(path: mapPath, encoding: encoding, scratchDirectory: dir?.path)
+            return Loaded(text: text, clone: clone, stamp: stamp)
         } catch {
             if let clone { try? FileManager.default.removeItem(atPath: clone) }
-            throw error
+            throw DocumentError(error, url: url)
         }
-        if source.isMapped {
-            buffer = EditBuffer(tree: PieceTree(original: source))
-            startLineIndex(source)
-        } else {
-            buffer = EditBuffer(tree: PieceTree(indexing: source))
-        }
-        openMs = Perf.ms(Perf.now() - start)
     }
 
-    // Clones are removed by `Document.cleanUpBuffers()` at the next launch; per-buffer cleanup belongs
-    // to hot exit (Phase 2), which decides which clones a session still needs.
+    private func apply(_ loaded: Loaded) {
+        let text = loaded.text
+        encoding = text.encoding
+        lineEndings = text.lineEndings
+        isReadOnly = text.hasNUL
+        clonePath = loaded.clone
+        transcodedPath = text.transcodedPath
+        diskStamp = loaded.stamp
+        isLarge = (loaded.stamp?.size ?? 0) >= ByteSource.smallFileLimit
+        isMissingOnDisk = false
+        hasExternalConflict = false
+        if let src = text.pendingIndex { startLineIndex(src, snapshot: text.tree) }
+    }
 
-    /// Index in the background; apply to the snapshot it started from if no edit happened meanwhile.
-    private func startLineIndex(_ source: ByteSource) {
+    /// Index in the background, then give every snapshot over the source its newline counts.
+    private func startLineIndex(_ source: ByteSource, snapshot: PieceTree) {
         let start = Perf.now()
-        let snapshot = buffer.tree
-        Task.detached(priority: .utility) {
+        indexTasks.append(Task.detached(priority: .utility) { [weak self] in
             let counts = await LineIndex.build(source)
             let indexed = snapshot.withNewlineCounts(counts)
-            await MainActor.run { [weak self] in
-                guard let self else { return }
-                if self.buffer.tree.isIdentical(to: snapshot) {
-                    self.buffer.replaceTreeKeepingText(indexed)
-                } else {
-                    self.buffer.replaceTreeKeepingText(self.buffer.tree.withNewlineCounts(counts))
-                }
+            await MainActor.run {
+                guard let self, !Task.isCancelled else { return }
+                self.buffer.applyNewlineCounts(counts, source: source, known: (snapshot, indexed))
                 self.lineIndexMs = Perf.ms(Perf.now() - start)
                 malloc_zone_pressure_relief(nil, 0)   // return the index workers' buffers
                 self.onChange?()
+                self.onStateChange?()
+            }
+        })
+    }
+
+    /// Re-reads the file (external change, or reopen with another encoding). One undo step.
+    func reload(encoding forced: TextEncoding? = nil) throws {
+        guard let url else { return }
+        let loaded = try Document.load(url, encoding: forced)
+        let after = FileFormat(encoding: loaded.text.encoding, lineEndings: loaded.text.lineEndings,
+                               isReadOnly: loaded.text.hasNUL)
+        buffer.replaceAll(with: loaded.text.tree, name: forced == nil ? "Reload" : "Reopen with Encoding",
+                          stateBefore: fileFormat, stateAfter: after)
+        buffer.markSaved()
+        apply(loaded)
+        onChange?()
+        onStateChange?()
+    }
+
+    /// What a reload changes besides the text, kept in its undo step: undoing a Reopen with Encoding must not
+    /// leave the old text paired with the new encoding.
+    private struct FileFormat: Sendable {
+        let encoding: EncodingInfo
+        let lineEndings: LineEndingStats
+        let isReadOnly: Bool
+    }
+
+    private var fileFormat: FileFormat {
+        FileFormat(encoding: encoding, lineEndings: lineEndings, isReadOnly: isReadOnly)
+    }
+
+    private func restore(_ state: (any Sendable)?) {
+        guard let f = state as? FileFormat else { return }
+        encoding = f.encoding
+        lineEndings = f.lineEndings
+        isReadOnly = f.isReadOnly
+        onStateChange?()
+    }
+
+    /// Undo and redo through the document, so a reload step also restores the encoding and line endings.
+    @discardableResult
+    func undo() -> Bool {
+        let step = buffer.undoStack.last
+        guard buffer.undo() else { return false }
+        restore(step?.stateBefore)
+        return true
+    }
+
+    @discardableResult
+    func redo() -> Bool {
+        let step = buffer.redoStack.last
+        guard buffer.redo() else { return false }
+        restore(step?.stateAfter)
+        return true
+    }
+
+    // MARK: Saving
+
+    /// Saves to `target` (default: the document's URL) in the document's encoding. Existing files are replaced
+    /// atomically: the new bytes go to the item-replacement directory, are fsynced, then swapped in with
+    /// `replaceItemAt`, inside a file coordinator so this document's presenter is not notified of its own write.
+    func save(to target: URL? = nil, encoding newEncoding: EncodingInfo? = nil) throws {
+        guard let dest = target ?? url else { return }
+        let enc = newEncoding ?? encoding
+        let snapshot = buffer.tree
+        let fm = FileManager.default
+        var accessedDest = false
+        if dest != accessingURL, dest.startAccessingSecurityScopedResource() { accessedDest = true }
+        var coordinationError: NSError?
+        var writeError: Error?
+        // Write through a symlink to its target; replacing the link itself would turn it into a regular file.
+        let writeURL = dest.resolvingSymlinksInPath()
+        NSFileCoordinator(filePresenter: presenter).coordinate(writingItemAt: writeURL, options: .forReplacing,
+                                                               error: &coordinationError) { dest in
+            do {
+                if fm.fileExists(atPath: dest.path) {
+                    let dir = try fm.url(for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: dest, create: true)
+                    defer { try? fm.removeItem(at: dir) }
+                    let tmp = dir.appendingPathComponent(dest.lastPathComponent)
+                    try DocumentIO.write(snapshot, as: enc, toPath: tmp.path)
+                    _ = try fm.replaceItemAt(dest, withItemAt: tmp)
+                } else {
+                    // A new file (Save As, or the original was deleted): no file to swap with.
+                    try DocumentIO.write(snapshot, as: enc, toPath: dest.path)
+                }
+            } catch {
+                writeError = error
             }
         }
+        if let e = writeError ?? coordinationError {
+            if accessedDest { dest.stopAccessingSecurityScopedResource() }
+            throw DocumentError(e, url: dest)
+        }
+        if dest != url {
+            accessingURL?.stopAccessingSecurityScopedResource()
+            accessingURL = accessedDest ? dest : nil
+            url = dest
+            presenter.url = dest
+            startPresenting()
+        }
+        encoding = enc
+        diskStamp = DiskStamp(path: dest.path)
+        isMissingOnDisk = false
+        hasExternalConflict = false
+        buffer.markSaved()
+        NSDocumentController.shared.noteNewRecentDocumentURL(dest)
+        onStateChange?()
     }
+
+    // MARK: External changes (NSFilePresenter)
+
+    private func startPresenting() {
+        guard let url, !presenting else { return }
+        presenting = true
+        presenter.url = url
+        presenter.onChange = { [weak self] in self?.diskChanged() }
+        presenter.onMove = { [weak self] newURL in
+            guard let self else { return }
+            self.url = newURL
+            self.onStateChange?()
+        }
+        presenter.onDelete = { [weak self] in
+            guard let self else { return }
+            self.isMissingOnDisk = true
+            self.diskStamp = nil
+            self.onStateChange?()
+        }
+        NSFileCoordinator.addFilePresenter(presenter)
+    }
+
+    private func diskChanged() {
+        guard let url else { return }
+        let stamp = DiskStamp(path: url.resolvingSymlinksInPath().path)
+        guard let stamp, stamp != diskStamp else { return }      // our own save, or metadata only
+        if isDirty {
+            hasExternalConflict = true
+            diskStamp = stamp
+            onStateChange?()
+        } else {
+            do { try reload() } catch { Perf.log.error("reload failed: \(error.localizedDescription)") }
+        }
+    }
+
+    /// The user chose to keep the edited buffer after an external change.
+    func keepBufferAfterConflict() {
+        hasExternalConflict = false
+        onStateChange?()
+    }
+
+    // MARK: Container
 
     static func buffersDirectory() -> URL? {
         guard let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
@@ -91,11 +295,91 @@ final class Document {
         return dir
     }
 
-    /// No session restore yet (Phase 2), so clones left from a previous run are unreferenced.
+    /// No session restore yet (Phase 2), so clones and transcoded files left from a previous run are unreferenced.
     static func cleanUpBuffers() {
         guard let dir = buffersDirectory(),
               let items = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)
         else { return }
-        for item in items where item.pathExtension == "orig" { try? FileManager.default.removeItem(at: item) }
+        for item in items where ["orig", "utf8"].contains(item.pathExtension) { try? FileManager.default.removeItem(at: item) }
+    }
+}
+
+/// Size and modification time, to tell real external changes from our own saves and metadata-only events.
+struct DiskStamp: Equatable {
+    let size: Int
+    let mtimeSec: Int
+    let mtimeNsec: Int
+
+    init?(path: String) {
+        var st = stat()
+        guard stat(path, &st) == 0 else { return nil }
+        size = Int(st.st_size)
+        mtimeSec = st.st_mtimespec.tv_sec
+        mtimeNsec = st.st_mtimespec.tv_nsec
+    }
+}
+
+/// A user-facing error for open and save failures.
+struct DocumentError: LocalizedError {
+    let message: String
+    let detail: String?
+    let unrepresentableOffset: Int?
+
+    init(_ error: Error, url: URL) {
+        let name = url.lastPathComponent
+        switch error {
+        case DocumentIOError.unrepresentable(let offset):
+            self = DocumentError(message: "“\(name)” can’t be saved in this encoding.",
+                                 detail: "The text contains characters the encoding cannot represent.", offset: offset)
+        case DocumentIOError.undecodable(let enc):
+            self = DocumentError(message: "“\(name)” can’t be opened as \(enc.displayName).",
+                                 detail: "The file has an odd number of bytes.", offset: nil)
+        case DocumentIOError.system(let e):
+            self = DocumentError(message: "“\(name)” couldn’t be read or written.",
+                                 detail: String(cString: strerror(e.code)), offset: nil)
+        case let e as DocumentError:
+            self = e
+        default:
+            self = DocumentError(message: "“\(name)” couldn’t be read or written.", detail: error.localizedDescription, offset: nil)
+        }
+    }
+
+    private init(message: String, detail: String?, offset: Int?) {
+        self.message = message
+        self.detail = detail
+        unrepresentableOffset = offset
+    }
+
+    var errorDescription: String? { message }
+    var recoverySuggestion: String? { detail }
+}
+
+/// `NSFilePresenter` for one document. `presentedItemURL` may be read on any thread, so it is lock-protected;
+/// callbacks arrive on the main queue and are forwarded to the main-actor document.
+final class FilePresenter: NSObject, NSFilePresenter, @unchecked Sendable {
+    private let lock = OSAllocatedUnfairLock<URL?>(initialState: nil)
+    var url: URL? {
+        get { lock.withLock { $0 } }
+        set { lock.withLock { $0 = newValue } }
+    }
+    @MainActor var onChange: (() -> Void)?
+    @MainActor var onMove: ((URL) -> Void)?
+    @MainActor var onDelete: (() -> Void)?
+
+    var presentedItemURL: URL? { url }
+    let presentedItemOperationQueue = OperationQueue.main
+
+    func presentedItemDidChange() {
+        MainActor.assumeIsolated { onChange?() }
+    }
+
+    func presentedItemDidMove(to newURL: URL) {
+        url = newURL
+        MainActor.assumeIsolated { onMove?(newURL) }
+    }
+
+    func accommodatePresentedItemDeletion(completionHandler: @escaping @Sendable ((any Error)?) -> Void) {
+        MainActor.assumeIsolated { onDelete?() }
+        completionHandler(nil)
     }
 }

@@ -29,12 +29,14 @@ enum LaunchMode: Equatable {
     case bench
     case spikePrepare
     case spikeResolve
+    case spikeSave
 
     static let current: LaunchMode = {
         let args = CommandLine.arguments
         if args.contains("--bench") { return .bench }
         if args.contains("--spike-prepare") { return .spikePrepare }
         if args.contains("--spike-resolve") { return .spikeResolve }
+        if args.contains("--spike-save") { return .spikeSave }
         return .normal
     }()
 

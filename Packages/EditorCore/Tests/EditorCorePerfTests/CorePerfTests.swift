@@ -67,4 +67,32 @@ final class CorePerfTests: XCTestCase {
         let s = Self.source
         measure(metrics: [XCTClockMetric()]) { _ = try? re.firstMatch(in: s.bytes) }
     }
+
+    /// Literal search over 256 MB (Phase 1: single-threaded memmem over 1 MB windows; Phase 4 parallelizes).
+    func testLiteralSearchCount() {
+        let counts = LineIndex.chunkCounts(Self.source, range: 0..<LineIndex.chunkCount(Self.source))
+        let t = PieceTree(original: Self.source, chunkNewlines: counts).inserting(Array("needle".utf8), at: Self.size - 100)
+        var n: Int?
+        measure(metrics: [XCTClockMetric()]) { n = LiteralSearch("needle").count(in: t) }
+        XCTAssertEqual(n, 1)
+    }
+
+    func testLiteralSearchCaseInsensitiveCount() {
+        let counts = LineIndex.chunkCounts(Self.source, range: 0..<LineIndex.chunkCount(Self.source))
+        let t = PieceTree(original: Self.source, chunkNewlines: counts).inserting(Array("NeEdLe".utf8), at: Self.size - 100)
+        var n: Int?
+        measure(metrics: [XCTClockMetric()]) { n = LiteralSearch("needle", caseSensitive: false).count(in: t) }
+        XCTAssertEqual(n, 1)
+    }
+
+    /// Encoded save of 256 MB as UTF-8 (copy) and UTF-16 (transcode), into memory.
+    func testEncodeThroughput() throws {
+        let counts = LineIndex.chunkCounts(Self.source, range: 0..<LineIndex.chunkCount(Self.source))
+        let t = PieceTree(original: Self.source, chunkNewlines: counts)
+        measure(metrics: [XCTClockMetric()]) {
+            var total = 0
+            try? DocumentIO.encode(t, as: EncodingInfo(.utf16LE)) { total += $0.count }
+            XCTAssertEqual(total, Self.size * 2)
+        }
+    }
 }

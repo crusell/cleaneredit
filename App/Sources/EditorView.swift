@@ -36,17 +36,18 @@ final class EditorView: NSView {
         let selection: UInt32
         let currentLine: UInt32
         let marked: UInt32
+        let match: UInt32
         let caret: CGColor
 
         static func current(dark: Bool) -> Theme {
             dark ? Theme(background: MTLClearColor(red: 0.118, green: 0.118, blue: 0.133, alpha: 1),
                          text: packColor(0.86, 0.86, 0.86), selection: packColor(0.25, 0.36, 0.56),
                          currentLine: packColor(1, 1, 1, 0.05), marked: packColor(0.86, 0.86, 0.86, 0.8),
-                         caret: CGColor(gray: 1, alpha: 1))
+                         match: packColor(0.85, 0.65, 0.15, 0.35), caret: CGColor(gray: 1, alpha: 1))
                  : Theme(background: MTLClearColor(red: 1, green: 1, blue: 1, alpha: 1),
                          text: packColor(0.12, 0.12, 0.14), selection: packColor(0.70, 0.83, 1.0),
                          currentLine: packColor(0, 0, 0, 0.04), marked: packColor(0.12, 0.12, 0.14, 0.8),
-                         caret: CGColor(gray: 0, alpha: 1))
+                         match: packColor(1.0, 0.85, 0.2, 0.45), caret: CGColor(gray: 0, alpha: 1))
         }
     }
 
@@ -59,7 +60,7 @@ final class EditorView: NSView {
     /// window cannot be composited (locked screen). Normal use always presents to the layer.
     static var renderOffscreen = false
 
-    let document: Document
+    private(set) var document: Document
     var buffer: EditBuffer { document.buffer }
     var tree: PieceTree { document.buffer.tree }
 
@@ -90,6 +91,11 @@ final class EditorView: NSView {
     var cachedInputVersion = -1
     /// Goal x for vertical caret movement.
     var goalX: CGFloat?
+
+    /// Literal search whose matches are highlighted in the visible segments (find bar).
+    var findHighlight: LiteralSearch? { didSet { needsDisplay = true } }
+    /// Text or selection changed (status bar, tab dirty dot, window title).
+    var onStateChange: (() -> Void)?
 
     // Measurement hooks.
     var onFirstPresent: (@MainActor (CFTimeInterval) -> Void)?
@@ -124,7 +130,48 @@ final class EditorView: NSView {
         scroller.isEnabled = true
         addSubview(scroller)
 
-        document.onChange = { [weak self] in self?.needsDisplay = true }
+        document.onChange = { [weak self] in self?.documentChanged() }
+    }
+
+    /// Per-tab view state, kept by the window while another tab is shown.
+    struct ViewState {
+        var anchor = 0
+        var yOffset: CGFloat = 0
+        var scrollX: CGFloat = 0
+    }
+
+    var viewState: ViewState { ViewState(anchor: anchor, yOffset: yOffset, scrollX: scrollX) }
+
+    /// Shows another document (tab switch). One editor view per window keeps one drawable pool and glyph cache.
+    func setDocument(_ doc: Document, state: ViewState) {
+        if markedBytes != nil {
+            markedBytes = nil
+            inputContext?.discardMarkedText()
+        }
+        if doc !== document {
+            document.onChange = nil
+            shaper.purge()
+        }
+        document = doc
+        doc.onChange = { [weak self] in self?.documentChanged() }
+        cachedInputWindow = nil
+        goalX = nil
+        anchor = min(state.anchor, tree.byteCount)
+        yOffset = state.yOffset
+        scrollX = state.scrollX
+        resnapAnchor()
+        rows = []
+        needsDisplay = true
+        inputContext?.invalidateCharacterCoordinates()
+        NSAccessibility.post(element: self, notification: .valueChanged)
+    }
+
+    /// The text changed outside the view (line index ready, reload).
+    private func documentChanged() {
+        cachedInputWindow = nil
+        resnapAnchor()
+        needsDisplay = true
+        onStateChange?()
     }
 
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
@@ -269,6 +316,7 @@ final class EditorView: NSView {
         }
         if !sel.isEmpty { appendRangeQuads(sel.range, color: theme.selection, underline: false, into: &quads) }
         if let m = markedBytes { appendRangeQuads(m, color: theme.marked, underline: true, into: &quads) }
+        if let find = findHighlight { appendMatchQuads(find, color: theme.match, into: &quads) }
 
         let atlas = renderer.atlas
         let fonts = shaper.fonts, colorFonts = shaper.fontIsColor
@@ -314,6 +362,23 @@ final class EditorView: NSView {
                                     Float(max(1, sc.rounded())), color))
             } else {
                 quads.append(.solid(Float(vx), Float(r.y * sc), Float((x1 - x0) * sc), Float(style.rowHeight * sc), color))
+            }
+        }
+    }
+
+    /// Matches inside the shaped segments only (PLAN 3.8: highlights for visible lines only), so giant lines cost
+    /// no more than their visible part.
+    private func appendMatchQuads(_ find: LiteralSearch, color: UInt32, into quads: inout [Quad]) {
+        let n = find.needle.count
+        var drawnEnd = Int.min      // a match straddling two segments is found from both; draw it once
+        for r in rows {
+            for seg in r.segments {
+                let lo = max(r.lineStart, seg.range.lowerBound - n + 1), hi = min(tree.byteCount, seg.range.upperBound + n - 1)
+                for m in find.matches(in: tree, range: lo..<hi, limit: 1000)
+                where m.lowerBound < seg.range.upperBound && m.lowerBound >= drawnEnd {
+                    appendRangeQuads(m, color: color, underline: false, into: &quads)
+                    drawnEnd = m.upperBound
+                }
             }
         }
     }

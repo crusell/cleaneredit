@@ -5,6 +5,9 @@
 #      runs PCRE2 with JIT and checks a local Sparkle test appcast served on 127.0.0.1.
 #   2. --spike-resolve: a fresh launch with no Apple Event must be denied direct access and regain it by
 #      resolving the stored bookmarks.
+#   3. --spike-save (Phase 1): a UTF-16 CRLF file outside the container is opened through LaunchServices and
+#      saved unchanged (byte-identical, atomic replace), edited, restored; then this script appends to it without
+#      file coordination and the app reports whether its NSFilePresenter reloaded the document.
 # Results are JSON lines. Usage: scripts/spikes.sh [output.jsonl]
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -47,5 +50,15 @@ open -a "$PWD/$APP" "$PWD/Fixtures/spike/file.txt" "$PWD/Fixtures/spike/folder"
 wait $PID || true
 
 "$BIN" --spike-resolve >> "$OUT" 2> build/spike-resolve.stderr || true
+
+printf '\xff\xfeU\x00T\x00F\x00-\x001\x006\x00\r\x00\n\x00\xe9\x00\r\x00\n\x00' > Fixtures/spike/save-utf16.txt
+"$BIN" --spike-save >> "$OUT" 2> build/spike-save.stderr &
+PID=$!
+sleep 2
+open -a "$PWD/$APP" "$PWD/Fixtures/spike/save-utf16.txt"
+for _ in $(seq 1 100); do grep -q spikeSaveAwaiting "$OUT" && break; sleep 0.1; done
+sleep 0.5
+printf 'X\x00' >> Fixtures/spike/save-utf16.txt     # uncoordinated external change
+wait $PID || true
 cat "$OUT"
 echo "# appcast requests:"; grep -c "GET /appcast.xml" build/spike-http.log || true

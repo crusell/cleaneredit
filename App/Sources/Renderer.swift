@@ -1,7 +1,7 @@
 import Metal
 import QuartzCore
 
-/// Must match `Quad` in Shaders.swift (48-byte stride).
+/// Must match `Quad` in Shaders.metal (48-byte stride).
 struct Quad {
     var rect: SIMD4<Float>
     var uv: SIMD4<Float>
@@ -29,17 +29,17 @@ final class Renderer {
     let pipeline: MTLRenderPipelineState
     let atlas: GlyphAtlas
     static let pixelFormat = MTLPixelFormat.bgra8Unorm
-    private(set) static var shaderCompileMs: Double = 0
+    /// Time to load the precompiled default.metallib and build the pipeline (measurement).
+    private(set) static var shaderLoadMs: Double = 0
 
     private init?() {
         guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue() else { return nil }
         let t0 = Perf.now()
-        let library: MTLLibrary
-        do { library = try device.makeLibrary(source: shaderSource, options: nil) } catch {
-            Perf.log.error("shader compile failed: \(error)")
+        // default.metallib is compiled by Xcode from Shaders.metal; no runtime shader compilation.
+        guard let library = device.makeDefaultLibrary() else {
+            Perf.log.error("default.metallib missing")
             return nil
         }
-        Self.shaderCompileMs = Perf.ms(Perf.now() - t0)
         let d = MTLRenderPipelineDescriptor()
         d.vertexFunction = library.makeFunction(name: "quad_vertex")
         d.fragmentFunction = library.makeFunction(name: "quad_fragment")
@@ -51,6 +51,7 @@ final class Renderer {
         ca.destinationRGBBlendFactor = .oneMinusSourceAlpha
         ca.destinationAlphaBlendFactor = .oneMinusSourceAlpha
         guard let pipeline = try? device.makeRenderPipelineState(descriptor: d) else { return nil }
+        Self.shaderLoadMs = Perf.ms(Perf.now() - t0)
         self.device = device
         self.queue = queue
         self.pipeline = pipeline

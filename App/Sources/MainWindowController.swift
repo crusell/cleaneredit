@@ -1,0 +1,482 @@
+import AppKit
+import EditorCore
+
+/// A tab: a document, or only its URL until first activated (PLAN 3.10: lazy tab loading).
+@MainActor
+final class Tab {
+    private(set) var document: Document?
+    private let pendingURL: URL?
+    var viewState = EditorView.ViewState()
+
+    init(document: Document) {
+        self.document = document
+        pendingURL = nil
+    }
+
+    init(url: URL) {
+        document = nil
+        pendingURL = url
+    }
+
+    var url: URL? { document?.url ?? pendingURL }
+    var title: String { document?.displayName ?? pendingURL?.lastPathComponent ?? "Untitled" }
+    var isDirty: Bool { document?.isDirty ?? false }
+    var isLoaded: Bool { document != nil }
+
+    func load() throws -> Document {
+        if let document { return document }
+        let d = try Document(url: pendingURL!)
+        document = d
+        return d
+    }
+
+    func close() { document?.close() }
+}
+
+/// The one window (PLAN 3.10): custom tab bar, optional find bar, one editor view shared by all tabs, status bar.
+@MainActor
+final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuItemValidation {
+    private(set) var tabs: [Tab] = []
+    private(set) var activeIndex: Int?
+    let editorView: EditorView
+    private let tabBar = TabBarView()
+    private let statusBar = StatusBarView()
+    let findBar = FindBar()
+    private(set) var isFindBarVisible = false
+    /// Shown while no tab is active.
+    private let placeholder: Document
+    private var findTask: Task<Void, Never>?
+    private var countTask: Task<Void, Never>?
+    private var recountWork: DispatchWorkItem?
+    private var countedVersion = -1
+    var onClose: (() -> Void)?
+
+    var activeTab: Tab? { activeIndex.map { tabs[$0] } }
+    var activeDocument: Document? { activeTab?.document }
+
+    /// Nil when Metal is unavailable.
+    static func make() -> MainWindowController? {
+        let placeholder = Document()
+        guard let view = EditorView(document: placeholder) else { return nil }
+        return MainWindowController(editorView: view, placeholder: placeholder)
+    }
+
+    private init(editorView view: EditorView, placeholder: Document) {
+        editorView = view
+        self.placeholder = placeholder
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1000, height: 720),
+                              styleMask: [.titled, .closable, .miniaturizable, .resizable],
+                              backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.isRestorable = false
+        window.tabbingMode = .disallowed
+        window.minSize = NSSize(width: 400, height: 240)
+        let content = ContentView()
+        window.contentView = content
+        super.init(window: window)
+        content.controller = self
+        for v in [tabBar, findBar, editorView, statusBar] as [NSView] { content.addSubview(v) }
+        findBar.isHidden = true
+        window.initialFirstResponder = editorView
+        window.delegate = self
+        window.center()
+        window.setFrameAutosaveName("MainWindow")
+
+        tabBar.onSelect = { [weak self] i in self?.activate(i) }
+        tabBar.onClose = { [weak self] i in self?.closeTab(at: i) }
+        tabBar.onMove = { [weak self] from, to in self?.moveTab(from: from, to: to) }
+        editorView.onStateChange = { [weak self] in self?.editorStateChanged() }
+        findBar.onChange = { [weak self] in self?.searchChanged() }
+        findBar.onFind = { [weak self] forward in self?.find(forward: forward) }
+        findBar.onClose = { [weak self] in self?.closeFindBar(nil) }
+        refresh()
+    }
+
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
+
+    private final class ContentView: NSView {
+        weak var controller: MainWindowController?
+        override func layout() {
+            super.layout()
+            controller?.layoutContent(bounds)
+        }
+    }
+
+    fileprivate func layoutContent(_ b: NSRect) {
+        var top = b.maxY
+        tabBar.frame = NSRect(x: 0, y: top - TabBarView.height, width: b.width, height: TabBarView.height)
+        top -= TabBarView.height
+        if isFindBarVisible {
+            findBar.frame = NSRect(x: 0, y: top - FindBar.height, width: b.width, height: FindBar.height)
+            top -= FindBar.height
+        }
+        statusBar.frame = NSRect(x: 0, y: 0, width: b.width, height: StatusBarView.height)
+        editorView.frame = NSRect(x: 0, y: StatusBarView.height, width: b.width, height: max(0, top - StatusBarView.height))
+    }
+
+    // MARK: Tabs
+
+    /// Index of the tab showing `url`, comparing resolved file paths.
+    func index(of url: URL) -> Int? {
+        let path = url.resolvingSymlinksInPath().standardizedFileURL.path
+        return tabs.firstIndex { $0.url.map { $0.resolvingSymlinksInPath().standardizedFileURL.path == path } ?? false }
+    }
+
+    /// Adds `tab` at `index`, or after the active one. An untouched empty Untitled tab is replaced, as in TextEdit.
+    func add(_ tab: Tab, activate: Bool, at index: Int? = nil) {
+        if tabs.count == 1, let only = tabs.first, let d = only.document, d.url == nil, !d.isDirty, d.tree.byteCount == 0,
+           tab.url != nil {
+            only.close()
+            tabs.removeAll()
+            activeIndex = nil
+        }
+        let at = index.map { min(max(0, $0), tabs.count) } ?? activeIndex.map { $0 + 1 } ?? tabs.count
+        tabs.insert(tab, at: at)
+        if let a = activeIndex, a >= at { activeIndex = a + 1 }
+        if let d = tab.document { prepare(d, tab) }
+        if activate { self.activate(at) } else { refresh() }
+    }
+
+    private func prepare(_ doc: Document, _ tab: Tab) {
+        doc.onStateChange = { [weak self, weak tab] in
+            guard let self, let tab else { return }
+            self.refresh()
+            if tab === self.activeTab, let d = tab.document, d.hasExternalConflict { self.askAboutConflict(d) }
+        }
+    }
+
+    func activate(_ i: Int) {
+        guard tabs.indices.contains(i) else { return }
+        if let a = activeIndex, a != i, tabs.indices.contains(a) { tabs[a].viewState = editorView.viewState }
+        let tab = tabs[i]
+        let wasLoaded = tab.isLoaded
+        let doc: Document
+        do {
+            doc = try tab.load()
+        } catch {
+            tabs.remove(at: i)
+            if let a = activeIndex, a >= i { activeIndex = tabs.isEmpty ? nil : max(0, a - 1) }
+            presentError(error)
+            if tabs.isEmpty { window?.close() } else if activeIndex == nil { activate(min(i, tabs.count - 1)) } else { refresh() }
+            return
+        }
+        if !wasLoaded { prepare(doc, tab) }
+        activeIndex = i
+        editorView.setDocument(doc, state: tab.viewState)
+        if isFindBarVisible { updateSearch() } else { editorView.findHighlight = nil }
+        refresh()
+        if window?.firstResponder !== findBar.field.currentEditor() { window?.makeFirstResponder(editorView) }
+        if doc.hasExternalConflict { askAboutConflict(doc) }
+    }
+
+    func moveTab(from: Int, to: Int) {
+        guard tabs.indices.contains(from), tabs.indices.contains(to) else { return }
+        let activeTab = self.activeTab
+        tabs.insert(tabs.remove(at: from), at: to)
+        activeIndex = activeTab.flatMap { t in tabs.firstIndex { $0 === t } }
+        refresh()
+    }
+
+    /// Closes tab `i`, asking to save unsaved changes. Closing the last tab closes the window.
+    @discardableResult
+    func closeTab(at i: Int) -> Bool {
+        guard tabs.indices.contains(i) else { return false }
+        let tab = tabs[i]
+        // confirmDiscard activates a dirty background tab; closing it returns to the tab that was active.
+        let previous = activeTab
+        guard confirmDiscard(tab) else { return false }
+        tab.close()
+        tabs.remove(at: i)
+        if tabs.isEmpty {
+            activeIndex = nil
+            editorView.setDocument(placeholder, state: .init())
+            window?.close()
+            return true
+        }
+        if let a = activeIndex {
+            if a == i {
+                activeIndex = nil
+                let back = previous.flatMap { p in p === tab ? nil : tabs.firstIndex { $0 === p } }
+                activate(back ?? min(i, tabs.count - 1))
+            }
+            else if a > i { activeIndex = a - 1 }
+        }
+        refresh()
+        return true
+    }
+
+    /// For a dirty tab: Save, Don't Save or Cancel. Returns false on Cancel or a failed save.
+    func confirmDiscard(_ tab: Tab) -> Bool {
+        guard tab.isDirty, let doc = tab.document else { return true }
+        if let i = tabs.firstIndex(where: { $0 === tab }), i != activeIndex { activate(i) }
+        let alert = NSAlert()
+        alert.messageText = "Do you want to save the changes made to “\(doc.displayName)”?"
+        alert.informativeText = "Your changes will be lost if you don’t save them."
+        alert.addButton(withTitle: "Save")
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Don’t Save")
+        switch alert.runModal() {
+        case .alertFirstButtonReturn: return save(tab, choosingLocation: false)
+        case .alertThirdButtonReturn: return true
+        default: return false
+        }
+    }
+
+    /// Asks about every dirty tab (quit, window close). False if the user cancelled.
+    func confirmCloseAll() -> Bool {
+        for tab in tabs where tab.isDirty { if !confirmDiscard(tab) { return false } }
+        return true
+    }
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool { confirmCloseAll() }
+
+    func windowWillClose(_ notification: Notification) {
+        for tab in tabs { tab.close() }
+        tabs.removeAll()
+        activeIndex = nil
+        findTask?.cancel()
+        countTask?.cancel()
+        onClose?()
+    }
+
+    // MARK: State
+
+    private func editorStateChanged() {
+        refresh()
+        if isFindBarVisible, let doc = activeDocument, doc.buffer.version != countedVersion { scheduleRecount() }
+    }
+
+    /// Updates tab bar, window title and status bar from the active document.
+    func refresh() {
+        tabBar.items = tabs.map { .init(title: $0.title, isDirty: $0.isDirty, toolTip: $0.url?.path) }
+        tabBar.activeIndex = activeIndex
+        guard let window else { return }
+        let doc = activeDocument
+        window.title = activeTab?.title ?? "CleanerEdit"
+        window.representedURL = doc?.url
+        window.isDocumentEdited = doc?.isDirty ?? false
+        statusBar.update(left: doc.map(positionText) ?? "", right: doc.map(fileText) ?? "")
+    }
+
+    private func positionText(_ doc: Document) -> String {
+        let sel = doc.buffer.selection
+        let (line, col) = doc.buffer.lineAndColumn(at: sel.head)
+        var s = "Ln \(line.map(String.init) ?? "—"), Col \(col.map(String.init) ?? "—")"
+        if !sel.isEmpty {
+            let r = sel.range
+            s += r.count <= EditBuffer.columnScanLimit ? "   \(doc.tree.scalarCount(r)) selected" : "   \(r.count) bytes selected"
+        }
+        return s
+    }
+
+    private func fileText(_ doc: Document) -> String {
+        var parts: [String] = []
+        if doc.isReadOnly { parts.append("Read-only") }
+        if doc.isMissingOnDisk { parts.append("Deleted on disk") }
+        if doc.hasExternalConflict { parts.append("Changed on disk") }
+        if doc.isLarge { parts.append("Large file") }
+        let le = doc.lineEndings
+        parts.append(le.isMixed ? "Mixed (\(le.majority.displayName))" : le.majority.displayName)
+        parts.append(doc.encoding.displayName)
+        return parts.joined(separator: "   ")
+    }
+
+    private var conflictSheetShown = false
+
+    private func askAboutConflict(_ doc: Document) {
+        guard let window, !conflictSheetShown else { return }
+        conflictSheetShown = true
+        let alert = NSAlert()
+        alert.messageText = "“\(doc.displayName)” changed on disk."
+        alert.informativeText = "Reload it and lose your unsaved changes (Undo brings them back), or keep your version?"
+        alert.addButton(withTitle: "Keep My Changes")
+        alert.addButton(withTitle: "Reload")
+        alert.beginSheetModal(for: window) { [weak self, weak doc] response in
+            MainActor.assumeIsolated {
+                self?.conflictSheetShown = false
+                guard let doc else { return }
+                if response == .alertSecondButtonReturn {
+                    do { try doc.reload() } catch { self?.presentError(error) }
+                } else {
+                    doc.keepBufferAfterConflict()
+                }
+            }
+        }
+    }
+
+    // MARK: Saving
+
+    /// Saves `tab`; Untitled documents (and Save As) go through NSSavePanel, which grants sandbox access to the
+    /// chosen location (PLAN 4). Unrepresentable characters offer UTF-8 instead.
+    @discardableResult
+    func save(_ tab: Tab, choosingLocation: Bool) -> Bool {
+        guard let doc = tab.document else { return true }       // unloaded tabs have no changes
+        var target = doc.url
+        if choosingLocation || target == nil {
+            let panel = NSSavePanel()
+            panel.nameFieldStringValue = doc.displayName == "Untitled" ? "Untitled.txt" : doc.displayName
+            panel.allowsOtherFileTypes = true
+            guard panel.runModal() == .OK, let url = panel.url else { return false }
+            target = url
+        }
+        do {
+            try doc.save(to: target)
+        } catch let e as DocumentError where e.unrepresentableOffset != nil {
+            let alert = NSAlert()
+            alert.messageText = e.message
+            alert.informativeText = "Save it as UTF-8 instead? The first character that does not fit is selected."
+            alert.addButton(withTitle: "Save as UTF-8")
+            alert.addButton(withTitle: "Cancel")
+            if let o = e.unrepresentableOffset, tab === activeTab {
+                doc.buffer.selection = Selection(anchor: o, head: doc.buffer.nextCaret(after: o))
+                editorView.selectionChanged()
+            }
+            guard alert.runModal() == .alertFirstButtonReturn else { return false }
+            do { try doc.save(to: target, encoding: .utf8) } catch { presentError(error); return false }
+        } catch {
+            presentError(error)
+            return false
+        }
+        refresh()
+        return true
+    }
+
+    @objc func saveDocument(_ sender: Any?) { if let t = activeTab { save(t, choosingLocation: false) } }
+    @objc func saveDocumentAs(_ sender: Any?) { if let t = activeTab { save(t, choosingLocation: true) } }
+    @objc func closeTab(_ sender: Any?) { if let i = activeIndex { closeTab(at: i) } }
+    @objc func selectNextTab(_ sender: Any?) { if let i = activeIndex, tabs.count > 1 { activate((i + 1) % tabs.count) } }
+    @objc func selectPreviousTab(_ sender: Any?) {
+        if let i = activeIndex, tabs.count > 1 { activate((i + tabs.count - 1) % tabs.count) }
+    }
+
+    /// Reopen with Encoding (PLAN 3.9). The reload is one undo step, so nothing is lost.
+    @objc func reopenWithEncoding(_ sender: NSMenuItem) {
+        guard let doc = activeDocument, doc.url != nil else { return }
+        let enc = TextEncoding.allCases[sender.tag]
+        do { try doc.reload(encoding: enc) } catch { presentError(error) }
+    }
+
+    // MARK: Find (PLAN 3.8, literal)
+
+    var currentSearch: LiteralSearch? {
+        let s = findBar.field.stringValue
+        return s.isEmpty ? nil : LiteralSearch(s, caseSensitive: findBar.caseSensitive)
+    }
+
+    @objc func showFindBar(_ sender: Any?) {
+        if let doc = activeDocument {
+            let r = doc.buffer.selection.range
+            if !r.isEmpty, r.count < 1000 {
+                let bytes = doc.tree.copyBytes(r)
+                if !bytes.contains(10) { findBar.field.stringValue = String(decoding: bytes, as: UTF8.self) }
+            }
+        }
+        setFindBarVisible(true)
+        window?.makeFirstResponder(findBar.field)
+        findBar.field.selectText(nil)
+        updateSearch()
+    }
+
+    @objc func closeFindBar(_ sender: Any?) {
+        guard isFindBarVisible else { return }
+        setFindBarVisible(false)
+        findTask?.cancel()
+        countTask?.cancel()
+        editorView.findHighlight = nil
+        window?.makeFirstResponder(editorView)
+    }
+
+    @objc func findNext(_ sender: Any?) { find(forward: true) }
+    @objc func findPrevious(_ sender: Any?) { find(forward: false) }
+
+    @objc func useSelectionForFind(_ sender: Any?) {
+        guard let doc = activeDocument, !doc.buffer.selection.isEmpty, doc.buffer.selection.range.count <= 4096 else { return }
+        findBar.field.stringValue = String(decoding: doc.tree.copyBytes(doc.buffer.selection.range), as: UTF8.self)
+        if isFindBarVisible { updateSearch() }
+    }
+
+    private func setFindBarVisible(_ visible: Bool) {
+        isFindBarVisible = visible
+        findBar.isHidden = !visible
+        window?.contentView?.needsLayout = true
+    }
+
+    /// Typing in the find field: highlight, recount and select the first match from the selection start.
+    private func searchChanged() {
+        updateSearch()
+        find(forward: true, incremental: true)
+    }
+
+    /// Highlights and recounts matches of the current find string.
+    private func updateSearch() {
+        editorView.findHighlight = currentSearch
+        recount()
+    }
+
+    /// Searches off the main thread on the current snapshot; the result is applied only if the text and tab are
+    /// unchanged (PLAN 3.12: no work proportional to file size on the main thread).
+    func find(forward: Bool, incremental: Bool = false) {
+        guard let search = currentSearch, let doc = activeDocument else { return }
+        let tree = doc.tree, version = doc.buffer.version, sel = doc.buffer.selection.range
+        let from = incremental || !forward ? sel.lowerBound : sel.upperBound
+        findTask?.cancel()
+        findTask = Task.detached(priority: .userInitiated) { [weak self] in
+            let r = forward ? search.next(in: tree, from: from) : search.previous(in: tree, before: from)
+            await MainActor.run {
+                guard let self, !Task.isCancelled, doc === self.activeDocument, doc.buffer.version == version else { return }
+                guard let r else {
+                    if !incremental { NSSound.beep() }
+                    return
+                }
+                doc.buffer.selection = Selection(anchor: r.lowerBound, head: r.upperBound)
+                self.editorView.selectionChanged()
+            }
+        }
+    }
+
+    private func scheduleRecount() {
+        recountWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in MainActor.assumeIsolated { self?.recount() } }
+        recountWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: work)
+    }
+
+    /// Counts all matches in the background (cancelable); the label shows the result.
+    private func recount() {
+        countTask?.cancel()
+        guard let search = currentSearch, let doc = activeDocument else {
+            findBar.countLabel.stringValue = ""
+            return
+        }
+        let tree = doc.tree
+        countedVersion = doc.buffer.version
+        findBar.countLabel.stringValue = "…"
+        countTask = Task.detached(priority: .utility) { [weak self] in
+            let n = search.count(in: tree, isCancelled: { Task.isCancelled })
+            await MainActor.run {
+                guard let self, let n, !Task.isCancelled else { return }
+                self.findBar.countLabel.stringValue = n == 0 ? "Not found" : n == 1 ? "1 match" : "\(n) matches"
+            }
+        }
+    }
+
+    // MARK: Validation
+
+    func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        switch item.action {
+        case #selector(saveDocument(_:)), #selector(saveDocumentAs(_:)), #selector(closeTab(_:)), #selector(showFindBar(_:)):
+            return activeDocument != nil
+        case #selector(findNext(_:)), #selector(findPrevious(_:)):
+            return activeDocument != nil && currentSearch != nil
+        case #selector(useSelectionForFind(_:)):
+            return !(activeDocument?.buffer.selection.isEmpty ?? true)
+        case #selector(selectNextTab(_:)), #selector(selectPreviousTab(_:)):
+            return tabs.count > 1
+        case #selector(reopenWithEncoding(_:)):
+            item.state = activeDocument?.encoding.encoding == TextEncoding.allCases[item.tag] ? .on : .off
+            return activeDocument?.url != nil
+        default:
+            return true
+        }
+    }
+}

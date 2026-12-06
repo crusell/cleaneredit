@@ -10,7 +10,7 @@ final class Bench {
     private var queue: [URL] = []
     private var busy = false
     private var started = false
-    private var opened: [EditorWindowController] = []
+    private var opened: [Document] = []
     private let frames = Int(LaunchMode.value(of: "--frames") ?? "") ?? 600
 
     init(app: AppDelegate) {
@@ -29,7 +29,7 @@ final class Bench {
         let t0 = Perf.now()
         Report.emit("config", ["screenLocked": screenLocked, "renderTarget": EditorView.renderOffscreen ? "offscreen" : "layer",
                                "frameMetric": EditorView.renderOffscreen ? "GPU completion" : "present",
-                               "shaderCompileMs": Renderer.shared.map { _ in Renderer.shaderCompileMs } ?? -1,
+                               "shaderLoadMs": Renderer.shared.map { _ in Renderer.shaderLoadMs } ?? -1,
                                "cores": ProcessInfoLite.activeCores])
         let empty = app.openUntitled { [weak self] presented in
             let processStart = Bench.processStartUptime()
@@ -49,8 +49,8 @@ final class Bench {
     }
 
     /// Offscreen runs get no display pass from AppKit, so the first frame is drawn directly.
-    private func drawFirstFrameIfOffscreen(_ wc: EditorWindowController?) {
-        guard EditorView.renderOffscreen, let view = wc?.editorView else { return }
+    private func drawFirstFrameIfOffscreen(_ tab: Tab?) {
+        guard EditorView.renderOffscreen, tab != nil, let view = app.mainWindow?.editorView else { return }
         view.layoutSubtreeIfNeeded()
         view.renderFrame()
     }
@@ -70,24 +70,22 @@ final class Bench {
         let url = queue.removeFirst()
         let t0 = Perf.now()
         let signpost = Perf.signposter.beginInterval("OpenToFirstPaint")
-        var wcRef: EditorWindowController?
-        wcRef = app.open(url) { [weak self] presented in
+        var tabRef: Tab?
+        tabRef = app.open(url) { [weak self] presented in
             Perf.signposter.endInterval("OpenToFirstPaint", signpost)
-            guard let self, let wc = wcRef else { return }
-            self.measure(wc, firstPaintMs: Perf.ms(presented - t0))
+            guard let self, let doc = tabRef?.document, let view = self.app.mainWindow?.editorView else { return }
+            self.measure(doc, view, firstPaintMs: Perf.ms(presented - t0))
         }
-        drawFirstFrameIfOffscreen(wcRef)
-        if wcRef == nil {
+        drawFirstFrameIfOffscreen(tabRef)
+        if tabRef == nil {
             Report.emit("openFailed", ["file": url.lastPathComponent])
             busy = false
             next()
         }
     }
 
-    private func measure(_ wc: EditorWindowController, firstPaintMs: Double) {
-        opened.append(wc)
-        let doc = wc.doc
-        let view = wc.editorView
+    private func measure(_ doc: Document, _ view: EditorView, firstPaintMs: Double) {
+        opened.append(doc)
         var fields: [String: Any] = ["file": doc.displayName, "bytes": doc.tree.byteCount, "firstPaintMs": firstPaintMs,
                                      "cloned": doc.clonePath != nil, "pieces": doc.tree.pieceCount,
                                      "documentOpenMs": doc.openMs, "firstFrameCPUMs": view.lastFrameCPUms]
@@ -106,6 +104,7 @@ final class Bench {
                     fields["gpuFrameMs"] = Bench.stats(gpu.values)
                     fields["shapedLinesLastFrame"] = view.shaper.shapedThisFrame
                     self.jumps(view, into: &fields)
+                    self.typing(doc, view, into: &fields)
                     fields["footprintImmediateMB"] = Bench.mb(MemoryStats.physFootprint())
                     DispatchQueue.main.asyncAfter(deadline: .now() + Bench.settle) {
                         fields["footprintMB"] = Bench.mb(MemoryStats.physFootprint())
@@ -129,6 +128,24 @@ final class Bench {
         }
     }
 
+    /// Keystroke to encoded frame (PLAN 7: < 8 ms app time, p99): 200 characters typed in the middle of the
+    /// document through NSTextInputClient, one frame each, then undone so the document is clean again.
+    private func typing(_ doc: Document, _ view: EditorView, into fields: inout [String: Any]) {
+        doc.buffer.setCaret(doc.tree.lineStart(containing: doc.tree.byteCount / 2) ?? 0)
+        view.revealCaret()
+        view.renderFrame()
+        var times: [Double] = []
+        for i in 0..<200 {
+            let t0 = Perf.now()
+            view.insertText(String(UnicodeScalar(UInt8(97 + i % 26))), replacementRange: NSRange(location: NSNotFound, length: 0))
+            view.renderFrame()
+            times.append(Perf.ms(Perf.now() - t0))
+        }
+        fields["keystrokeMs"] = Bench.stats(times)
+        while doc.isDirty, doc.buffer.undo() {}
+        view.renderFrame()
+    }
+
     private func waitForIndex(_ doc: Document, deadline: CFTimeInterval, then: @escaping () -> Void) {
         if doc.tree.newlinesKnown || Perf.now() > deadline { return then() }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) { [weak self] in
@@ -138,7 +155,7 @@ final class Bench {
 
     private func finish() {
         DispatchQueue.main.asyncAfter(deadline: .now() + Bench.settle) {
-            Report.emit("allOpen", ["files": self.opened.map(\.doc.displayName),
+            Report.emit("allOpen", ["files": self.opened.map(\.displayName),
                                     "footprintMB": Bench.mb(MemoryStats.physFootprint())])
             if !CommandLine.arguments.contains("--bench-stay") { NSApp.terminate(nil) }
         }
