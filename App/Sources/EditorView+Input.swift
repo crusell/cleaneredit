@@ -98,8 +98,25 @@ extension EditorView: @MainActor NSTextInputClient {
     func insertText(_ string: Any, replacementRange: NSRange) {
         guard canEdit() else { markedBytes = nil; return }
         let range = targetRange(replacementRange)
+        let bytes = Array(plainString(string).utf8)
+        let hadMarked = markedBytes != nil
         markedBytes = nil
-        buffer.replace(range, with: Array(plainString(string).utf8), kind: .typing)
+        if buffer.hasMultipleSelections {
+            // PLAN 3.5: composition happens at the primary cursor and the committed text goes to every cursor. A
+            // replacement range relative to the primary caret (press-and-hold accents) is mirrored relative to
+            // each caret.
+            let primary = buffer.selection
+            if hadMarked || replacementRange.location == NSNotFound || !primary.isEmpty {
+                buffer.replaceMirrored(primary: range, others: { $0.range }, with: bytes)
+            } else {
+                let lo = range.lowerBound - primary.head, hi = range.upperBound - primary.head, n = tree.byteCount
+                buffer.replaceMirrored(primary: range, others: { s in
+                    s.isEmpty ? min(n, max(0, s.head + lo))..<min(n, max(0, s.head + hi)) : s.range
+                }, with: bytes)
+            }
+        } else {
+            buffer.replace(range, with: bytes, kind: .typing)
+        }
         textChanged()
     }
 
@@ -108,7 +125,12 @@ extension EditorView: @MainActor NSTextInputClient {
         let range = targetRange(replacementRange)
         let bytes = Array(plainString(string).utf8)
         let sel = byteRange(selectedRange, in: TextWindow(bytes: bytes, at: range.lowerBound))
-        buffer.replace(range, with: bytes, kind: .typing, selectionAfter: Selection(anchor: sel.lowerBound, head: sel.upperBound))
+        let after = Selection(anchor: sel.lowerBound, head: sel.upperBound)
+        if buffer.hasMultipleSelections {
+            buffer.replacePrimary(range, with: bytes, selectionAfter: after)
+        } else {
+            buffer.replace(range, with: bytes, kind: .typing, selectionAfter: after)
+        }
         markedBytes = bytes.isEmpty ? nil : range.lowerBound..<(range.lowerBound + bytes.count)
         textChanged()
     }
@@ -182,23 +204,27 @@ extension EditorView: @MainActor NSTextInputClient {
     override func deleteBackward(_ sender: Any?) { guard canEdit() else { return }; buffer.deleteBackward(); textChanged() }
     override func deleteBackwardByDecomposingPreviousCharacter(_ sender: Any?) { deleteBackward(sender) }
     override func deleteForward(_ sender: Any?) { guard canEdit() else { return }; buffer.deleteForward(); textChanged() }
-    override func deleteWordBackward(_ sender: Any?) { deleteTo(buffer.wordStart(before: buffer.selection.head)) }
-    override func deleteWordForward(_ sender: Any?) { deleteTo(buffer.wordEnd(after: buffer.selection.head)) }
-    override func deleteToBeginningOfLine(_ sender: Any?) { deleteTo(currentLineStart()) }
+    override func deleteWordBackward(_ sender: Any?) { deleteTo { self.buffer.wordStart(before: $0) } }
+    override func deleteWordForward(_ sender: Any?) { deleteTo { self.buffer.wordEnd(after: $0) } }
+    override func deleteToBeginningOfLine(_ sender: Any?) { deleteTo { self.lineStart(of: $0) } }
     override func deleteToEndOfLine(_ sender: Any?) {
-        let head = buffer.selection.head
-        let end = lineBounds(currentLineStart()).end
-        // At the end of a line, delete the line break (like NSTextView).
-        deleteTo(end == head ? buffer.nextCaret(after: head) : end)
+        deleteTo { h in
+            let end = self.lineBounds(self.lineStart(of: h)).end
+            // At the end of a line, delete the line break (like NSTextView).
+            return end == h ? self.buffer.nextCaret(after: h) : end
+        }
     }
     override func deleteToBeginningOfParagraph(_ sender: Any?) { deleteToBeginningOfLine(sender) }
     override func deleteToEndOfParagraph(_ sender: Any?) { deleteToEndOfLine(sender) }
 
-    private func deleteTo(_ target: Int) {
+    /// Deletes from every caret to `target(head)`, or every selection.
+    private func deleteTo(_ target: (Int) -> Int) {
         guard canEdit() else { return }
         buffer.delete(to: target)
         textChanged()
     }
+
+    func lineStart(of offset: Int) -> Int { tree.lineStart(containing: offset) ?? offset }
 
     override func moveLeft(_ sender: Any?) { buffer.moveLeft(); selectionChanged() }
     override func moveRight(_ sender: Any?) { buffer.moveRight(); selectionChanged() }
@@ -260,18 +286,17 @@ extension EditorView: @MainActor NSTextInputClient {
     override func selectLine(_ sender: Any?) { selectLine(at: buffer.selection.head); selectionChanged() }
     override func selectWord(_ sender: Any?) { selectWord(at: buffer.selection.head); selectionChanged() }
     override func cancelOperation(_ sender: Any?) {
-        // Esc: let the window close the find bar.
+        // Esc: back to one cursor first, then let the window close the find bar.
+        if buffer.hasMultipleSelections { return singleSelection(sender) }
         _ = NSApp.sendAction(#selector(MainWindowController.closeFindBar(_:)), to: nil, from: self)
     }
 
     private func moveWord(forward: Bool, extend: Bool) {
-        let sel = buffer.selection
-        if !extend && !sel.isEmpty {
+        buffer.moveSelections(extend: extend) { sel in
             // Like NSTextView: a word move starts from the selection edge in the direction of travel.
-            buffer.setCaret(forward ? sel.range.upperBound : sel.range.lowerBound)
+            let from = !extend && !sel.isEmpty ? (forward ? sel.range.upperBound : sel.range.lowerBound) : sel.head
+            return forward ? self.buffer.wordEnd(after: from) : self.buffer.wordStart(before: from)
         }
-        let head = buffer.selection.head
-        buffer.move(to: forward ? buffer.wordEnd(after: head) : buffer.wordStart(before: head), extend: extend)
         selectionChanged()
     }
 
@@ -306,12 +331,21 @@ extension EditorView: @MainActor NSTextInputClient {
         textChanged()
     }
 
-    /// Selection as a string for the pasteboard. Invalid UTF-8 bytes become U+FFFD there.
+    /// Selections as a string for the pasteboard, one per line with several cursors. Invalid UTF-8 bytes become
+    /// U+FFFD there.
     private func selectedString() -> String? {
-        let r = buffer.selection.range
-        guard !r.isEmpty else { return nil }
-        return String(decoding: tree.copyBytes(r), as: UTF8.self)
+        let ranges = buffer.selections.all.map(\.range).filter { !$0.isEmpty }
+        guard !ranges.isEmpty else { return nil }
+        let nl = document.newlineStyle.bytes
+        var bytes: [UInt8] = []
+        for (i, r) in ranges.enumerated() {
+            if i > 0 { bytes += nl }
+            bytes += tree.copyBytes(r)
+        }
+        return String(decoding: bytes, as: UTF8.self)
     }
+
+    private var hasSelectedText: Bool { buffer.selections.all.contains { !$0.isEmpty } }
 
     @objc func copy(_ sender: Any?) {
         guard let s = selectedString() else { return }
@@ -321,16 +355,30 @@ extension EditorView: @MainActor NSTextInputClient {
     }
 
     @objc func cut(_ sender: Any?) {
-        guard canEdit(), !buffer.selection.isEmpty else { return }
+        guard canEdit(), hasSelectedText else { return }
         copy(sender)
-        buffer.replace(with: [], kind: .other, name: "Cut")
+        buffer.deleteSelections(kind: .other, name: "Cut") { _ in nil }
         textChanged()
     }
 
-    /// Pasted line breaks take the document's style (PLAN 3.9: new lines use the majority style).
+    /// Pasted line breaks take the document's style (PLAN 3.9: new lines use the majority style). With several
+    /// cursors and as many pasted lines, each cursor gets one line.
     @objc func paste(_ sender: Any?) {
         guard let s = NSPasteboard.general.string(forType: .string) else { return }
-        replaceSelection(with: Array(s.utf8).normalizingLineEndings(to: document.newlineStyle), kind: .other, name: "Paste")
+        let bytes = Array(s.utf8).normalizingLineEndings(to: document.newlineStyle)
+        let n = buffer.selections.count
+        if n > 1 {
+            let nl = document.newlineStyle.bytes
+            var parts = bytes.split(separator: nl.last!, omittingEmptySubsequences: false).map { Array($0) }
+            if nl.count == 2 { parts = parts.map { $0.last == nl[0] ? Array($0.dropLast()) : $0 } }
+            if parts.last?.isEmpty == true && parts.count == n + 1 { parts.removeLast() }
+            if parts.count == n {
+                guard canEdit() else { return }
+                buffer.replaceSelections(withEach: parts, name: "Paste")
+                return textChanged()
+            }
+        }
+        replaceSelection(with: bytes, kind: .other, name: "Paste")
     }
 
     @objc func validateMenuItem(_ item: NSMenuItem) -> Bool {
@@ -342,9 +390,13 @@ extension EditorView: @MainActor NSTextInputClient {
             item.title = buffer.redoName.map { "Redo \($0)" } ?? "Redo"
             return buffer.canRedo && document.isEditable
         case #selector(copy(_:)):
-            return !buffer.selection.isEmpty
+            return hasSelectedText
         case #selector(cut(_:)):
-            return !buffer.selection.isEmpty && document.isEditable
+            return hasSelectedText && document.isEditable
+        case #selector(singleSelection(_:)):
+            return buffer.hasMultipleSelections
+        case #selector(addNextOccurrence(_:)), #selector(selectAllOccurrences(_:)):
+            return buffer.tree.byteCount > 0
         case #selector(paste(_:)):
             return document.isEditable && NSPasteboard.general.availableType(from: [.string]) != nil
         default:
@@ -355,13 +407,20 @@ extension EditorView: @MainActor NSTextInputClient {
     private var visibleRowCount: Int { max(1, Int(bounds.height / style.rowHeight) - 1) }
 
     private func moveToLineEdge(end: Bool, extend: Bool) {
-        let start = currentLineStart()
-        buffer.move(to: end ? lineBounds(start).end : start, extend: extend)
+        buffer.moveSelections(extend: extend) { sel in
+            let start = self.lineStart(of: sel.head)
+            return end ? self.lineBounds(start).end : start
+        }
         selectionChanged()
     }
 
-    /// Moves `lines` lines down (negative: up), keeping the goal x.
+    /// Moves `lines` lines down (negative: up), keeping the goal x. With several cursors each keeps its column in
+    /// code points (no shaping per cursor).
     private func moveVertically(_ lines: Int, extend: Bool) {
+        if buffer.hasMultipleSelections {
+            buffer.moveSelections(extend: extend) { sel in self.verticalTarget(from: sel.head, lines: lines) ?? sel.head }
+            return selectionChanged()
+        }
         let head = buffer.selection.head
         var start = tree.lineStart(containing: head) ?? head
         let x = goalX ?? docXOfCaret(lineStart: start, offset: head)
@@ -410,20 +469,74 @@ extension EditorView: @MainActor NSTextInputClient {
 
     override func mouseDown(with event: NSEvent) {
         window?.makeFirstResponder(self)
-        guard let o = byteOffset(at: convert(event.locationInWindow, from: nil)) else { return }
-        switch event.clickCount {
-        case 2: selectWord(at: o)
-        case 3...: selectLine(at: o)
-        default:
-            buffer.move(to: o, extend: event.modifierFlags.contains(.shift))
+        let p = convert(event.locationInWindow, from: nil)
+        dragMode = .text
+        if minimapWidth > 0, minimapRect.contains(p) {
+            dragMode = .minimap
+            return minimapJump(p)
+        }
+        guard let o = byteOffset(at: p) else { return }
+        let flags = event.modifierFlags
+        if flags.contains(.option), event.clickCount == 1 {
+            // Option-drag: column selection.
+            dragMode = .column(start: p)
+            buffer.setCaret(o)
+        } else if flags.contains(.command), event.clickCount == 1 {
+            buffer.addSelection(Selection(caret: o))      // Cmd-click adds a cursor
+        } else {
+            switch event.clickCount {
+            case 2: selectWord(at: o)
+            case 3...: selectLine(at: o)
+            default: buffer.move(to: o, extend: flags.contains(.shift))
+            }
         }
         selectionChanged()
     }
 
     override func mouseDragged(with event: NSEvent) {
-        guard let o = byteOffset(at: convert(event.locationInWindow, from: nil)) else { return }
-        buffer.move(to: o, extend: true)
-        selectionChanged()
+        let p = convert(event.locationInWindow, from: nil)
+        switch dragMode {
+        case .minimap:
+            minimapJump(p)
+        case .column(let start):
+            columnSelect(from: start, to: p)
+            selectionChanged()
+        case .text:
+            guard let o = byteOffset(at: p) else { return }
+            if buffer.hasMultipleSelections {
+                // Extends the cursor added by Cmd-click.
+                var all = buffer.selections.all
+                let k = buffer.selections.primary
+                all[k] = Selection(anchor: all[k].anchor, head: o)
+                buffer.setSelections(all, primary: k)
+            } else {
+                buffer.move(to: o, extend: true)
+            }
+            selectionChanged()
+        }
+    }
+
+    enum DragMode { case text, minimap, column(start: NSPoint) }
+
+    private func minimapJump(_ p: NSPoint) {
+        guard tree.newlinesKnown else { return }
+        center(offset: tree.lineStart(minimap.line(at: p, in: self)))
+    }
+
+    /// One selection per visible row between the two points, at the same x on each (rows outside the view are
+    /// not included; there are at most a screenful).
+    private func columnSelect(from a: NSPoint, to b: NSPoint) {
+        guard !rows.isEmpty else { return }
+        func rowIndex(_ y: CGFloat) -> Int { min(rows.count - 1, max(0, rows.lastIndex { $0.y <= y } ?? 0)) }
+        let r0 = rowIndex(a.y), r1 = rowIndex(b.y)
+        let xa = a.x - Self.textInset + scrollX, xb = b.x - Self.textInset + scrollX
+        var sels: [Selection] = []
+        for k in min(r0, r1)...max(r0, r1) {
+            let r = rows[k]
+            sels.append(Selection(anchor: offset(inLineStartingAt: r.lineStart, atDocX: xa),
+                                  head: offset(inLineStartingAt: r.lineStart, atDocX: xb)))
+        }
+        buffer.setSelections(sels, primary: r1 >= r0 ? sels.count - 1 : 0)
     }
 
     override func becomeFirstResponder() -> Bool { needsDisplay = true; return true }

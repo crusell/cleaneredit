@@ -127,8 +127,13 @@ final class Bench {
                     DispatchQueue.main.asyncAfter(deadline: .now() + Bench.settle) {
                         fields["footprintMB"] = Bench.mb(MemoryStats.physFootprint())
                         Report.emit("file", fields)
-                        self.busy = false
-                        self.next()
+                        // Phase 4 measurements on the log fixture only (PLAN 6, Power editing exit criteria).
+                        guard doc.displayName.hasSuffix(".log") else { self.busy = false; return self.next() }
+                        self.power(doc, view) { power in
+                            Report.emit("power", power)
+                            self.busy = false
+                            self.next()
+                        }
                     }
                 }
             }
@@ -195,6 +200,132 @@ final class Bench {
         unlink(path)
     }
 
+    // MARK: Phase 4
+
+    /// Power-editing measurements (PLAN 6, phase 4): 1,000 cursors typing, parallel literal and regex counts, a
+    /// pathological pattern against the match limit with the main thread's longest stall, Replace All of "ERROR"
+    /// (footprint sampled while it runs, one undo step, undo time), and scrolling with the minimap on.
+    private func power(_ doc: Document, _ view: EditorView, then: @escaping ([String: Any]) -> Void) {
+        var f: [String: Any] = ["file": doc.displayName]
+        multiCursorTyping(doc, view, into: &f)
+        let tree = doc.tree
+        let literal = try! TextSearch("ERROR")!
+        let regex = try! TextSearch(#"status=5\d\d ms=\d{3}"#, regex: true)!
+        let patho = try! TextSearch(#"^(\S+\s?)*\d{20}$"#, regex: true)!
+        Task { @MainActor in
+            var t0 = Perf.now()
+            f["literalCount"] = (try? await literal.count(in: tree)).flatMap { $0 } ?? -1
+            f["literalCountMs"] = Perf.ms(Perf.now() - t0)
+            t0 = Perf.now()
+            f["regexPattern"] = #"status=5\d\d ms=\d{3}"#
+            f["regexCount"] = (try? await regex.count(in: tree)).flatMap { $0 } ?? -1
+            f["regexCountMs"] = Perf.ms(Perf.now() - t0)
+            t0 = Perf.now()
+            f["regexNextMs"] = { _ = try? regex.next(in: tree, from: tree.byteCount / 2); return Perf.ms(Perf.now() - t0) }()
+            // Pathological pattern: the count runs off the main thread; a 5 ms timer records the longest gap.
+            let stall = StallProbe()
+            t0 = Perf.now()
+            do {
+                let n = try await patho.count(in: tree)
+                f["pathologicalOutcome"] = n.map { "count \($0)" } ?? "cancelled"
+            } catch {
+                f["pathologicalOutcome"] = MainWindowController.message(error)
+            }
+            f["pathologicalMs"] = Perf.ms(Perf.now() - t0)
+            f["pathologicalMainMaxGapMs"] = stall.stop()
+            // Settled baseline first: the counts' transient buffers are returned within ~2 s.
+            DispatchQueue.main.asyncAfter(deadline: .now() + Bench.settle) {
+                self.replaceAll(doc, view, into: f) { f in self.minimapScroll(doc, view, into: f, then: then) }
+            }
+        }
+    }
+
+    /// 1,000 cursors at the starts of 1,000 lines in the middle; 100 keystrokes, one frame each, then undone.
+    private func multiCursorTyping(_ doc: Document, _ view: EditorView, into f: inout [String: Any]) {
+        let tree = doc.tree
+        let first = tree.newlineCount / 2
+        doc.buffer.setSelections((0..<1000).map { Selection(caret: tree.lineStart(first + $0)) }, primary: 0)
+        view.revealCaret()
+        view.selectionChanged()
+        view.renderFrame()
+        var times: [Double] = []
+        for i in 0..<100 {
+            let t0 = Perf.now()
+            view.insertText(String(UnicodeScalar(UInt8(97 + i % 26))), replacementRange: NSRange(location: NSNotFound, length: 0))
+            view.renderFrame()
+            times.append(Perf.ms(Perf.now() - t0))
+        }
+        f["cursors"] = doc.buffer.selections.count
+        f["multiCursorKeystrokeMs"] = Bench.stats(times)
+        while doc.isDirty, doc.buffer.undo() {}
+        doc.buffer.setCaret(0)
+        view.selectionChanged()
+        view.renderFrame()
+    }
+
+    /// Replace All "ERROR" -> "FAULT" through the document (streamed rewrite above 100k matches), then undo.
+    private func replaceAll(_ doc: Document, _ view: EditorView, into fields: [String: Any],
+                            then: @escaping ([String: Any]) -> Void) {
+        var f = fields
+        let search = try! TextSearch("ERROR")!
+        let steps = doc.buffer.undoStack.count
+        let before = MemoryStats.physFootprint()
+        var peak = before
+        let sampler = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { _ in
+            MainActor.assumeIsolated { peak = max(peak, MemoryStats.physFootprint()) }
+        }
+        let t0 = Perf.now()
+        doc.replaceAll(search, with: ReplacementTemplate(literal: "FAULT")) { result in
+            sampler.invalidate()
+            f["replaceAllMs"] = Perf.ms(Perf.now() - t0)
+            switch result {
+            case .success(let n)?: f["replaceAllCount"] = n
+            case .failure(let e)?: f["replaceAllError"] = String(describing: e)
+            case nil: f["replaceAllError"] = "cancelled"
+            }
+            f["replaceAllUndoSteps"] = doc.buffer.undoStack.count - steps
+            f["replaceAllFootprintBeforeMB"] = Bench.mb(before)
+            f["replaceAllFootprintPeakMB"] = Bench.mb(max(peak, MemoryStats.physFootprint()))
+            view.textChanged()
+            view.renderFrame()
+            DispatchQueue.main.asyncAfter(deadline: .now() + Bench.settle) {
+                f["replaceAllFootprintAfterMB"] = Bench.mb(MemoryStats.physFootprint())
+                let t1 = Perf.now()
+                let undone = doc.buffer.undo()
+                view.textChanged()
+                view.renderFrame()
+                f["replaceAllUndoMs"] = Perf.ms(Perf.now() - t1)
+                f["replaceAllUndoRestored"] = undone && !doc.isDirty
+                then(f)
+            }
+        }
+    }
+
+    /// The same scripted scroll as without the minimap, from the top, and the settled footprint difference.
+    private func minimapScroll(_ doc: Document, _ view: EditorView, into fields: [String: Any],
+                               then: @escaping ([String: Any]) -> Void) {
+        var f = fields
+        view.scrollTo(offset: 0)
+        view.renderFrame()
+        DispatchQueue.main.asyncAfter(deadline: .now() + Bench.settle) {
+            let off = MemoryStats.physFootprint()
+            view.showMinimap = true
+            view.renderFrame()
+            view.runAutoScroll(dx: 0, dy: 60, frames: self.frames) { cpu, gpu in
+                f["minimapFrames"] = cpu.count
+                f["minimapCpuFrameMs"] = Bench.stats(cpu)
+                DispatchQueue.main.asyncAfter(deadline: .now() + Bench.settle) {
+                    f["minimapGpuFrameMs"] = Bench.stats(gpu.values)
+                    f["minimapFootprintOffMB"] = Bench.mb(off)
+                    f["minimapFootprintOnMB"] = Bench.mb(MemoryStats.physFootprint())
+                    view.showMinimap = false
+                    view.renderFrame()
+                    then(f)
+                }
+            }
+        }
+    }
+
     private func waitForIndex(_ doc: Document, deadline: CFTimeInterval, then: @escaping () -> Void) {
         waitFor({ doc.tree.newlinesKnown }, deadline: deadline, then: then)
     }
@@ -241,5 +372,30 @@ final class Bench {
         gettimeofday(&now, nil)
         let nowWall = Double(now.tv_sec) + Double(now.tv_usec) / 1e6
         return Perf.now() - (nowWall - startWall)
+    }
+}
+
+/// Longest gap between main-thread timer firings (5 ms period) while it runs: how long the UI could not respond.
+@MainActor
+private final class StallProbe {
+    private var timer: Timer?
+    private var last = Perf.now()
+    private var maxGap = 0.0
+
+    init() {
+        timer = Timer.scheduledTimer(withTimeInterval: 0.005, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                let now = Perf.now()
+                self.maxGap = max(self.maxGap, now - self.last)
+                self.last = now
+            }
+        }
+    }
+
+    func stop() -> Double {
+        timer?.invalidate()
+        maxGap = max(maxGap, Perf.now() - last)
+        return Perf.ms(maxGap)
     }
 }

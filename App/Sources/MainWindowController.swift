@@ -126,6 +126,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     private var countTask: Task<Void, Never>?
     private var recountWork: DispatchWorkItem?
     private var countedVersion = -1
+    private var countGeneration = 0
     var onClose: (() -> Void)?
     /// Hot exit (PLAN 5): told about every change to tabs, text, selection, scroll and the window frame.
     weak var session: SessionController?
@@ -169,6 +170,16 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         findBar.onChange = { [weak self] in self?.searchChanged() }
         findBar.onFind = { [weak self] forward in self?.find(forward: forward) }
         findBar.onClose = { [weak self] in self?.closeFindBar(nil) }
+        findBar.onSelectAll = { [weak self] in self?.selectAllMatches(nil) }
+        findBar.onReplace = { [weak self] in self?.replace(nil) }
+        findBar.onReplaceAll = { [weak self] in self?.replaceAll(nil) }
+        findBar.onLayoutChange = { [weak self] in self?.window?.contentView?.needsLayout = true }
+        editorView.onHighlightTooExpensive = { [weak self] in
+            guard let self else { return }
+            self.editorView.findHighlight = nil
+            self.findBar.countLabel.stringValue = "Too expensive to highlight"
+        }
+        editorView.showMinimap = UserDefaults.standard.bool(forKey: Self.minimapKey)
         refresh()
     }
 
@@ -187,11 +198,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         tabBar.frame = NSRect(x: 0, y: top - TabBarView.height, width: b.width, height: TabBarView.height)
         top -= TabBarView.height
         if isFindBarVisible {
-            findBar.frame = NSRect(x: 0, y: top - FindBar.height, width: b.width, height: FindBar.height)
-            top -= FindBar.height
+            findBar.frame = NSRect(x: 0, y: top - findBar.height, width: b.width, height: findBar.height)
+            top -= findBar.height
         }
         statusBar.frame = NSRect(x: 0, y: 0, width: b.width, height: StatusBarView.height)
         editorView.frame = NSRect(x: 0, y: StatusBarView.height, width: b.width, height: max(0, top - StatusBarView.height))
+        layoutPalette()
     }
 
     // MARK: Tabs
@@ -377,6 +389,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         // The encoding being converted from is not known yet (`doc.encoding` is the previous or default one).
         if let p = doc.loadProgress { parts.append("Converting… \(Int(p * 100))%") }
         if let p = doc.saveProgress { parts.append("Saving… \(Int(p * 100))%") }
+        if let p = doc.replaceProgress { parts.append("Replacing… \(Int(p * 100))%") }
         if doc.isSourceDamaged { parts.append("File truncated by another app — can’t save") }
         if doc.isReadOnly { parts.append("Read-only") }
         if doc.isMissingOnDisk { parts.append("Deleted on disk") }
@@ -505,25 +518,60 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         do { try doc.reload(encoding: enc) } catch { presentError(error) }
     }
 
-    // MARK: Find (PLAN 3.8, literal)
+    // MARK: Find and replace (PLAN 3.8)
 
-    var currentSearch: LiteralSearch? {
-        let s = findBar.field.stringValue
-        return s.isEmpty ? nil : LiteralSearch(s, caseSensitive: findBar.caseSensitive)
+    private var compiled: (query: SearchQuery, search: TextSearch?, error: String?)?
+
+    var currentQuery: SearchQuery {
+        SearchQuery(findBar.field.stringValue, isRegex: findBar.isRegex, caseSensitive: findBar.caseSensitive)
+    }
+
+    /// The find bar's search, compiled once per query. Nil for an empty or invalid pattern.
+    var currentSearch: TextSearch? {
+        let q = currentQuery
+        if compiled?.query != q {
+            do { compiled = (q, try TextSearch(q), nil) } catch {
+                compiled = (q, nil, Self.message(error))
+            }
+        }
+        return compiled?.search
+    }
+
+    var replacementTemplate: ReplacementTemplate {
+        findBar.isRegex ? ReplacementTemplate(regex: findBar.replaceField.stringValue)
+                        : ReplacementTemplate(literal: findBar.replaceField.stringValue)
+    }
+
+    static func message(_ error: Error) -> String {
+        switch error as? PCRE2Regex.Error {
+        case .compile(let message, let offset)?: return "Invalid pattern at \(offset): \(message)"
+        case .tooExpensive?: return "Pattern too expensive"
+        case .matchFailed(let code)?: return "Search failed (\(code))"
+        case nil: return error.localizedDescription
+        }
     }
 
     @objc func showFindBar(_ sender: Any?) {
-        if let doc = activeDocument {
+        // Seeds the field from the selection only when opening: with the bar open the selection is usually a match.
+        if !isFindBarVisible, let doc = activeDocument {
             let r = doc.buffer.selection.range
             if !r.isEmpty, r.count < 1000 {
                 let bytes = doc.tree.copyBytes(r)
-                if !bytes.contains(10) { findBar.field.stringValue = String(decoding: bytes, as: UTF8.self) }
+                if !bytes.contains(10) {
+                    let text = String(decoding: bytes, as: UTF8.self)
+                    findBar.field.stringValue = findBar.isRegex ? Self.escapeRegex(text) : text
+                }
             }
         }
         setFindBarVisible(true)
         window?.makeFirstResponder(findBar.field)
         findBar.field.selectText(nil)
         updateSearch()
+    }
+
+    @objc func showFindAndReplace(_ sender: Any?) {
+        findBar.setReplaceVisible(true)
+        showFindBar(sender)
     }
 
     @objc func closeFindBar(_ sender: Any?) {
@@ -540,13 +588,24 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
 
     @objc func useSelectionForFind(_ sender: Any?) {
         guard let doc = activeDocument, !doc.buffer.selection.isEmpty, doc.buffer.selection.range.count <= 4096 else { return }
-        findBar.field.stringValue = String(decoding: doc.tree.copyBytes(doc.buffer.selection.range), as: UTF8.self)
+        let text = String(decoding: doc.tree.copyBytes(doc.buffer.selection.range), as: UTF8.self)
+        findBar.field.stringValue = findBar.isRegex ? Self.escapeRegex(text) : text
         if isFindBarVisible { updateSearch() }
+    }
+
+    static func escapeRegex(_ s: String) -> String {
+        var out = ""
+        for c in s {
+            if "\\^$.|?*+()[]{}".contains(c) { out.append("\\") }
+            out.append(c)
+        }
+        return out
     }
 
     private func setFindBarVisible(_ visible: Bool) {
         isFindBarVisible = visible
         findBar.isHidden = !visible
+        if !visible { findBar.setReplaceVisible(false) }
         window?.contentView?.needsLayout = true
     }
 
@@ -562,24 +621,78 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         recount()
     }
 
-    /// Searches off the main thread on the current snapshot; the result is applied only if the text and tab are
-    /// unchanged (PLAN 3.12: no work proportional to file size on the main thread).
+    /// Searches off the main thread on the current snapshot, outward from the cursor; the result is applied only
+    /// if the text and tab are unchanged (PLAN 3.12: no work proportional to file size on the main thread).
     func find(forward: Bool, incremental: Bool = false) {
         guard let search = currentSearch, let doc = activeDocument else { return }
         let tree = doc.tree, version = doc.buffer.version, sel = doc.buffer.selection.range
-        let from = incremental || !forward ? sel.lowerBound : sel.upperBound
+        let from = incremental || !forward ? sel.lowerBound : (sel.isEmpty ? sel.upperBound + 1 : sel.upperBound)
         findTask?.cancel()
         findTask = Task.detached(priority: .userInitiated) { [weak self] in
-            let r = forward ? search.next(in: tree, from: from) : search.previous(in: tree, before: from)
+            let result = Result { () throws -> Range<Int>? in
+                forward ? try search.next(in: tree, from: min(from, tree.byteCount), isCancelled: { Task.isCancelled })
+                        : try search.previous(in: tree, before: from, isCancelled: { Task.isCancelled })
+            }
             await MainActor.run {
                 guard let self, !Task.isCancelled, doc === self.activeDocument, doc.buffer.version == version else { return }
-                guard let r else {
+                switch result {
+                case .failure(let e):
+                    self.findBar.countLabel.stringValue = Self.message(e)
+                case .success(nil):
                     if !incremental { NSSound.beep() }
-                    return
+                case .success(let r?):
+                    doc.buffer.selection = Selection(anchor: r.lowerBound, head: r.upperBound)
+                    self.editorView.selectionChanged()
                 }
-                doc.buffer.selection = Selection(anchor: r.lowerBound, head: r.upperBound)
-                self.editorView.selectionChanged()
             }
+        }
+    }
+
+    /// Option-Return in the find field: every match becomes a selection (multiple cursors).
+    @objc func selectAllMatches(_ sender: Any?) {
+        guard let search = currentSearch, activeDocument != nil else { return }
+        editorView.selectMatches(of: search) { [weak self] n in
+            guard let self else { return }
+            if let n { self.findBar.countLabel.stringValue = "\(n) selected" }
+            self.window?.makeFirstResponder(self.editorView)
+        }
+    }
+
+    /// Replaces the selection if it is a match, then finds the next one.
+    @objc func replace(_ sender: Any?) {
+        guard let search = currentSearch, let doc = activeDocument else { return }
+        guard doc.isEditable else { return NSSound.beep() }
+        let sel = doc.buffer.selection.range
+        do {
+            if !sel.isEmpty, let bytes = try search.replacement(for: sel, in: doc.tree, with: replacementTemplate) {
+                doc.buffer.replace(sel, with: bytes, name: "Replace")
+                editorView.textChanged()
+            }
+        } catch {
+            findBar.countLabel.stringValue = Self.message(error)
+            return
+        }
+        find(forward: true)
+    }
+
+    /// Replace All (PLAN 3.8): in the background, one undo step; the document is read-only until it finishes.
+    @objc func replaceAll(_ sender: Any?) {
+        guard let search = currentSearch, let doc = activeDocument else { return }
+        guard doc.isEditable else { return NSSound.beep() }
+        countTask?.cancel()
+        findBar.countLabel.stringValue = "Replacing…"
+        doc.replaceAll(search, with: replacementTemplate) { [weak self, weak doc] result in
+            guard let self else { return }
+            switch result {
+            case .success(let n)?:
+                self.findBar.countLabel.stringValue = n == 0 ? "Not found" : n == 1 ? "Replaced 1" : "Replaced \(n)"
+                if n > 0, doc === self.activeDocument { self.editorView.textChanged() }
+            case .failure(let e)?:
+                self.findBar.countLabel.stringValue = Self.message(e)
+            case nil:
+                self.findBar.countLabel.stringValue = "Cancelled"
+            }
+            self.refresh()
         }
     }
 
@@ -590,23 +703,124 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: work)
     }
 
-    /// Counts all matches in the background (cancelable); the label shows the result.
+    /// Counts all matches in parallel in the background (cancelable). The label shows "N+" while chunks come in.
     private func recount() {
         countTask?.cancel()
         guard let search = currentSearch, let doc = activeDocument else {
-            findBar.countLabel.stringValue = ""
+            findBar.countLabel.stringValue = compiled?.error ?? ""
             return
         }
-        let tree = doc.tree
+        let tree = doc.tree, cursor = doc.buffer.selection.head
         countedVersion = doc.buffer.version
+        countGeneration += 1
+        let generation = countGeneration
         findBar.countLabel.stringValue = "…"
         countTask = Task.detached(priority: .utility) { [weak self] in
-            let n = search.count(in: tree, isCancelled: { Task.isCancelled })
+            // Progress goes to the main thread at most every 100 ms.
+            let last = SharedFraction()
+            var result: Result<Int?, Error>
+            do {
+                result = .success(try await search.count(in: tree, from: cursor, progress: { n in
+                    let now = CACurrentMediaTime()
+                    guard now - last.value > 0.1 else { return }
+                    last.set(now)
+                    Task { @MainActor in
+                        guard let self, self.countGeneration == generation else { return }
+                        self.findBar.countLabel.stringValue = "\(n)+ matches"
+                    }
+                }))
+            } catch {
+                result = .failure(error)
+            }
             await MainActor.run {
-                guard let self, let n, !Task.isCancelled else { return }
-                self.findBar.countLabel.stringValue = n == 0 ? "Not found" : n == 1 ? "1 match" : "\(n) matches"
+                guard let self, !Task.isCancelled, self.countGeneration == generation else { return }
+                self.countGeneration += 1          // late progress updates are dropped
+                switch result {
+                case .success(let n?): self.findBar.countLabel.stringValue = n == 0 ? "Not found" : n == 1 ? "1 match" : "\(n) matches"
+                case .success(nil): break
+                case .failure(let e): self.findBar.countLabel.stringValue = Self.message(e)
+                }
             }
         }
+    }
+
+    // MARK: Command palette and Go to Line (PLAN 3.10)
+
+    private var palette: CommandPalette?
+
+    @objc func showCommandPalette(_ sender: Any?) { openPalette("") }
+    @objc func goToLine(_ sender: Any?) { openPalette(":") }
+
+    func openPalette(_ text: String) {
+        let p = palette ?? CommandPalette()
+        p.controller = self
+        if palette == nil {
+            palette = p
+            window?.contentView?.addSubview(p)
+        }
+        p.isHidden = false
+        p.open(with: text)
+        layoutPalette()
+    }
+
+    func closePalette() {
+        guard let p = palette, !p.isHidden else { return }
+        p.isHidden = true
+        window?.makeFirstResponder(editorView)
+    }
+
+    var isPaletteVisible: Bool { palette.map { !$0.isHidden } ?? false }
+
+    func layoutPalette() {
+        guard let p = palette, !p.isHidden, let content = window?.contentView else { return }
+        let b = content.bounds
+        let w = min(640, b.width - 40), h = min(p.preferredHeight, b.height - TabBarView.height - 20)
+        p.frame = NSRect(x: (b.width - w) / 2, y: b.maxY - TabBarView.height - 8 - h, width: w, height: h)
+    }
+
+    func runPaletteItem(_ item: CommandPalette.Item) {
+        switch item.action {
+        case .none:
+            return NSSound.beep()
+        case .menu(let m):
+            closePalette()
+            guard let action = m.action else { return }
+            // Through this window's responder chain first: it need not be the key window.
+            if m.target == nil, window?.firstResponder?.tryToPerform(action, with: m) == true { return }
+            if !NSApp.sendAction(action, to: m.target, from: m) { NSSound.beep() }
+        case .tab(let i):
+            closePalette()
+            activate(i)
+        case .line(let line, let column):
+            closePalette()
+            goTo(line: line, column: column)
+        case .offset(let o):
+            closePalette()
+            guard let doc = activeDocument else { return }
+            doc.buffer.setCaret(min(o, doc.tree.byteCount))
+            editorView.center(offset: o)
+            editorView.selectionChanged()
+        }
+    }
+
+    /// Puts the caret at 1-based `line` (and code point `column`) and centers it (PLAN 7: < 16 ms in 1 GB).
+    func goTo(line: Int, column: Int? = nil) {
+        guard let doc = activeDocument, doc.tree.newlinesKnown else { return NSSound.beep() }
+        let tree = doc.tree
+        let start = tree.lineStart(max(0, min(line - 1, tree.newlineCount)))
+        let o = column.map { editorView.offset(inLineStartingAt: start, column: max(0, $0 - 1)) } ?? start
+        doc.buffer.setCaret(o)
+        editorView.center(offset: o)
+        editorView.selectionChanged()
+    }
+
+    // MARK: Minimap (PLAN 3.4)
+
+    static let minimapKey = "ShowMinimap"
+
+    @objc func toggleMinimap(_ sender: Any?) {
+        editorView.showMinimap.toggle()
+        UserDefaults.standard.set(editorView.showMinimap, forKey: Self.minimapKey)
     }
 
     // MARK: Validation
@@ -615,10 +829,17 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         switch item.action {
         case #selector(saveDocument(_:)), #selector(saveDocumentAs(_:)):
             return activeDocument.map { !$0.isSaving && $0.loadProgress == nil } ?? false
-        case #selector(closeTab(_:)), #selector(showFindBar(_:)):
+        case #selector(closeTab(_:)), #selector(showFindBar(_:)), #selector(showFindAndReplace(_:)):
             return activeDocument != nil
-        case #selector(findNext(_:)), #selector(findPrevious(_:)):
+        case #selector(findNext(_:)), #selector(findPrevious(_:)), #selector(selectAllMatches(_:)):
             return activeDocument != nil && currentSearch != nil
+        case #selector(replace(_:)), #selector(replaceAll(_:)):
+            return (activeDocument?.isEditable ?? false) && currentSearch != nil
+        case #selector(toggleMinimap(_:)):
+            item.state = editorView.showMinimap ? .on : .off
+            return true
+        case #selector(showCommandPalette(_:)), #selector(goToLine(_:)):
+            return true
         case #selector(useSelectionForFind(_:)):
             return !(activeDocument?.buffer.selection.isEmpty ?? true)
         case #selector(selectNextTab(_:)), #selector(selectPreviousTab(_:)):

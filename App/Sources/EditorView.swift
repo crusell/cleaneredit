@@ -38,16 +38,26 @@ final class EditorView: NSView {
         let marked: UInt32
         let match: UInt32
         let caret: CGColor
+        let caretQuad: UInt32
+        let minimapText: UInt32
+        let minimapBox: UInt32
+        let minimapMark: UInt32
+
+        var backgroundPacked: UInt32 { packColor(background.red, background.green, background.blue) }
 
         static func current(dark: Bool) -> Theme {
             dark ? Theme(background: MTLClearColor(red: 0.118, green: 0.118, blue: 0.133, alpha: 1),
                          text: packColor(0.86, 0.86, 0.86), selection: packColor(0.25, 0.36, 0.56),
                          currentLine: packColor(1, 1, 1, 0.05), marked: packColor(0.86, 0.86, 0.86, 0.8),
-                         match: packColor(0.85, 0.65, 0.15, 0.35), caret: CGColor(gray: 1, alpha: 1))
+                         match: packColor(0.85, 0.65, 0.15, 0.35), caret: CGColor(gray: 1, alpha: 1),
+                         caretQuad: packColor(1, 1, 1), minimapText: packColor(0.86, 0.86, 0.86, 0.45),
+                         minimapBox: packColor(1, 1, 1, 0.08), minimapMark: packColor(0.95, 0.75, 0.2, 0.9))
                  : Theme(background: MTLClearColor(red: 1, green: 1, blue: 1, alpha: 1),
                          text: packColor(0.12, 0.12, 0.14), selection: packColor(0.70, 0.83, 1.0),
                          currentLine: packColor(0, 0, 0, 0.04), marked: packColor(0.12, 0.12, 0.14, 0.8),
-                         match: packColor(1.0, 0.85, 0.2, 0.45), caret: CGColor(gray: 0, alpha: 1))
+                         match: packColor(1.0, 0.85, 0.2, 0.45), caret: CGColor(gray: 0, alpha: 1),
+                         caretQuad: packColor(0, 0, 0), minimapText: packColor(0.12, 0.12, 0.14, 0.4),
+                         minimapBox: packColor(0, 0, 0, 0.07), minimapMark: packColor(0.9, 0.6, 0.0, 0.9))
         }
     }
 
@@ -92,9 +102,24 @@ final class EditorView: NSView {
     var cachedInputVersion = -1
     /// Goal x for vertical caret movement.
     var goalX: CGFloat?
+    var dragMode = DragMode.text
+    /// Background search of Add Next Occurrence / Select All Occurrences.
+    var occurrenceTask: Task<Void, Never>?
 
-    /// Literal search whose matches are highlighted in the visible segments (find bar).
-    var findHighlight: LiteralSearch? { didSet { needsDisplay = true } }
+    /// Search whose matches are highlighted in the visible segments (find bar).
+    var findHighlight: TextSearch? { didSet { minimap.invalidate(); needsDisplay = true } }
+    /// Highlighting gave up: the pattern hit the interactive match limit.
+    var onHighlightTooExpensive: (() -> Void)?
+    /// Minimap (PLAN 3.4, a setting, default off).
+    var showMinimap = false {
+        didSet {
+            guard showMinimap != oldValue else { return }
+            minimap.invalidate()
+            needsLayout = true
+            needsDisplay = true
+        }
+    }
+    let minimap = Minimap()
     /// Text or selection changed (status bar, tab dirty dot, window title).
     var onStateChange: (() -> Void)?
     /// The scroll position changed (hot exit records it, PLAN 5).
@@ -187,7 +212,13 @@ final class EditorView: NSView {
 
     var scale: CGFloat { window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2 }
     private static var scrollerWidth: CGFloat { NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy) }
-    var textWidth: CGFloat { bounds.width - Self.textInset - Self.scrollerWidth }
+    var textWidth: CGFloat { bounds.width - Self.textInset - Self.scrollerWidth - minimapWidth }
+    /// Minimap strip width; zero when off or when the view is too narrow for it.
+    var minimapWidth: CGFloat { showMinimap && bounds.width > 400 ? Minimap.width : 0 }
+    /// Minimap rectangle in view coordinates.
+    var minimapRect: NSRect {
+        NSRect(x: bounds.width - Self.scrollerWidth - minimapWidth, y: 0, width: minimapWidth, height: bounds.height)
+    }
 
     // MARK: Geometry
 
@@ -288,7 +319,24 @@ final class EditorView: NSView {
         return CGFloat(offset - lineStart) * style.advance
     }
 
-    func row(containing offset: Int) -> Row? { rows.first { $0.contains(offset) } }
+    func row(containing offset: Int) -> Row? { rowIndex(containing: offset).map { rows[$0] } }
+
+    /// Binary search over the laid-out rows (many cursors ask per frame).
+    func rowIndex(containing offset: Int) -> Int? {
+        var lo = 0, hi = rows.count
+        while lo < hi {                             // last row starting at or before offset
+            let mid = (lo + hi) / 2
+            if rows[mid].lineStart <= offset { lo = mid + 1 } else { hi = mid }
+        }
+        guard lo > 0, rows[lo - 1].contains(offset) else { return nil }
+        return lo - 1
+    }
+
+    /// Document bytes covered by the laid-out rows.
+    var visibleByteRange: Range<Int> {
+        guard let first = rows.first, let last = rows.last else { return anchor..<anchor }
+        return first.lineStart..<(last.next ?? last.lineEnd)
+    }
 
     // MARK: Frame building
 
@@ -313,13 +361,33 @@ final class EditorView: NSView {
         var quads: [Quad] = []
         quads.reserveCapacity(rows.count * 80)
 
-        let sel = buffer.selection
-        if sel.isEmpty, let r = row(containing: sel.head) {
-            quads.append(.solid(0, Float(r.y * sc), Float(bounds.width * sc), Float(rowH * sc), theme.currentLine))
+        // Selections and current-line highlights of every cursor on screen (sorted, so a binary search finds them).
+        let sels = buffer.selections
+        var litRow = -1
+        let textRight = Float((bounds.width - minimapWidth - Self.scrollerWidth) * sc)
+        for i in sels.indices(touching: visibleByteRange) {
+            let sel = sels.all[i]
+            if sel.isEmpty {
+                if let k = rowIndex(containing: sel.head), k != litRow {
+                    litRow = k
+                    quads.append(.solid(0, Float(rows[k].y * sc), textRight, Float(rowH * sc), theme.currentLine))
+                }
+            } else {
+                appendRangeQuads(sel.range, color: theme.selection, underline: false, into: &quads)
+            }
         }
-        if !sel.isEmpty { appendRangeQuads(sel.range, color: theme.selection, underline: false, into: &quads) }
         if let m = markedBytes { appendRangeQuads(m, color: theme.marked, underline: true, into: &quads) }
         if let find = findHighlight { appendMatchQuads(find, color: theme.match, into: &quads) }
+        // Secondary carets are drawn here; the primary caret is the blinking layer (updateCaret).
+        if sels.count > 1 {
+            for i in sels.indices(touching: visibleByteRange) where i != sels.primary {
+                let h = sels.all[i].head
+                guard let k = rowIndex(containing: h) else { continue }
+                let x = Self.textInset + docX(rows[k], h) - scrollX
+                guard x >= Self.textInset - 1, x <= bounds.width - minimapWidth - Self.scrollerWidth else { continue }
+                quads.append(.solid(Float((x * sc).rounded()), Float(rows[k].y * sc), 2, Float(rowH * sc), theme.caretQuad))
+            }
+        }
 
         let atlas = renderer.atlas
         let fonts = shaper.fonts, colorFonts = shaper.fontIsColor
@@ -345,6 +413,12 @@ final class EditorView: NSView {
                 }
             }
         }
+        if minimapWidth > 0 {
+            // Text quads may run under the minimap: cover the strip, then draw it.
+            let r = minimapRect
+            quads.append(.solid(Float(r.minX * sc), 0, Float(r.width * sc), Float(r.height * sc), theme.backgroundPacked))
+            minimap.appendQuads(self, theme: theme, into: &quads)
+        }
         return quads
     }
 
@@ -357,7 +431,7 @@ final class EditorView: NSView {
             let a = max(range.lowerBound, r.lineStart), b = min(range.upperBound, r.lineEnd)
             var x0 = docX(r, a), x1 = docX(r, max(a, b))
             if range.upperBound > r.lineEnd && r.next != nil && !underline { x1 += style.advance }  // newline selected
-            x0 = max(x0, scrollX - 2); x1 = min(x1, scrollX + bounds.width)
+            x0 = max(x0, scrollX - 2); x1 = min(x1, scrollX + textWidth + style.advance)
             guard x1 > x0 else { continue }
             let vx = (Self.textInset + x0 - scrollX) * sc
             if underline {
@@ -371,17 +445,24 @@ final class EditorView: NSView {
 
     /// Matches inside the shaped segments only (PLAN 3.8: highlights for visible lines only), so giant lines cost
     /// no more than their visible part.
-    private func appendMatchQuads(_ find: LiteralSearch, color: UInt32, into quads: inout [Quad]) {
-        let n = find.needle.count
-        var drawnEnd = Int.min      // a match straddling two segments is found from both; draw it once
+    private func appendMatchQuads(_ find: TextSearch, color: UInt32, into quads: inout [Quad]) {
+        // A literal match may start before the segment it shows in; regex matches are taken from their start.
+        var back = 0
+        if case .literal(let lit) = find.engine { back = lit.needle.count - 1 }
+        var ranges: [Range<Int>] = []
         for r in rows {
-            for seg in r.segments {
-                let lo = max(r.lineStart, seg.range.lowerBound - n + 1), hi = min(tree.byteCount, seg.range.upperBound + n - 1)
-                for m in find.matches(in: tree, range: lo..<hi, limit: 1000)
-                where m.lowerBound < seg.range.upperBound && m.lowerBound >= drawnEnd {
-                    appendRangeQuads(m, color: color, underline: false, into: &quads)
-                    drawnEnd = m.upperBound
-                }
+            for seg in r.segments { ranges.append(max(r.lineStart, seg.range.lowerBound - back)..<seg.range.upperBound) }
+        }
+        guard let found = find.matches(in: tree, ranges: ranges) else {
+            // Too expensive to highlight on every frame (PLAN 3.8 limits): stop highlighting.
+            DispatchQueue.main.async { [weak self] in self?.onHighlightTooExpensive?() }
+            return
+        }
+        var drawnEnd = Int.min      // a match straddling two segments is found from both; draw it once
+        for ms in found {
+            for m in ms where m.lowerBound >= drawnEnd && !m.isEmpty {
+                appendRangeQuads(m, color: color, underline: false, into: &quads)
+                drawnEnd = m.upperBound
             }
         }
     }
@@ -393,7 +474,7 @@ final class EditorView: NSView {
             return
         }
         let x = Self.textInset + docX(r, sel.head) - scrollX
-        caretLayer.isHidden = x < Self.textInset - 1 || x > bounds.width
+        caretLayer.isHidden = x < Self.textInset - 1 || x > bounds.width - minimapWidth - Self.scrollerWidth
         caretLayer.backgroundColor = theme.caret
         // Two device pixels wide, pixel aligned.
         caretLayer.frame = CGRect(x: (x * scale).rounded() / scale, y: r.y, width: 2 / scale, height: style.rowHeight)
@@ -525,6 +606,13 @@ final class EditorView: NSView {
         onViewportChange?()
     }
 
+    /// Scrolls so `offset`'s line is about in the middle of the view (go to line, minimap clicks).
+    func center(offset: Int) {
+        scrollTo(offset: offset)
+        scroll(by: CGSize(width: 0, height: -(bounds.height / 2 - style.rowHeight / 2).rounded(.down)))
+        needsDisplay = true
+    }
+
     /// Widest visible line, estimated from its byte length for unshaped (long) lines.
     private func maxVisibleLineWidth() -> CGFloat {
         rows.reduce(0) { m, r in
@@ -626,5 +714,8 @@ final class EditorView: NSView {
         startDisplayLink()
     }
 
-    func purgeCaches() { shaper.purge() }
+    func purgeCaches() {
+        shaper.purge()
+        minimap.invalidate()
+    }
 }

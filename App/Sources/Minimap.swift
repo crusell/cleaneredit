@@ -1,0 +1,177 @@
+import AppKit
+import EditorCore
+
+/// Sublime-style overview strip (PLAN 3.4; a setting, default off). Drawn in the editor's Metal pass: each run of
+/// non-whitespace on a line becomes one solid quad (one device pixel per column, two per line). It shows the lines
+/// around the viewport that fit its height and scrolls proportionally, so for huge files the cost stays constant.
+/// Lines come from the line index (`lineStart(_:)`) and are clipped to the strip's width without shaping. Each
+/// line's runs and search-match marks are cached for the current text; scrolling computes only the lines that came
+/// into view.
+@MainActor
+final class Minimap {
+    static let width: CGFloat = 110
+    /// Device pixels per line and per column.
+    static let linePixels: CGFloat = 2
+    static let columnPixels: CGFloat = 1
+    static let tabColumns = 4
+
+    struct Line {
+        let start: Int
+        let next: Int?
+        /// Runs as column << 16 | length.
+        let runs: [UInt32]
+        /// Columns of search matches on the line (start << 16 | length).
+        var marks: [UInt32]
+    }
+
+    private var lines: [Line] = []
+    private var cachedVersion = -1
+    private weak var cachedBuffer: EditBuffer?
+    /// First document line (0-based) of the strip in the last frame, and the viewport's top line.
+    private(set) var firstLine = 0
+    private(set) var topLine = 0
+    private var markSearch: TextSearch?
+
+    func invalidate() { lines = []; cachedVersion = -1 }
+
+    /// Lines that fit: strip height / line height.
+    func capacity(_ view: EditorView) -> Int { max(1, Int(view.bounds.height * view.scale / Self.linePixels)) }
+
+    /// Columns that fit in the strip.
+    func columns(_ view: EditorView) -> Int { max(1, Int(Self.width * view.scale / Self.columnPixels)) - 4 }
+
+    /// Places the strip for the current viewport: proportional scrolling between the first and last line.
+    private func place(_ view: EditorView) -> (first: Int, firstStart: Int, top: Int, total: Int)? {
+        let tree = view.tree
+        let cap = capacity(view)
+        let viewRows = max(1, Int(view.bounds.height / view.style.rowHeight))
+        guard tree.newlinesKnown else {
+            // Before the line index: the strip starts at the viewport.
+            return (0, view.anchor, 0, 0)
+        }
+        let total = tree.newlineCount + 1
+        let top = tree.newlines(before: view.anchor)
+        let first: Int
+        if total <= cap { first = 0 } else {
+            let frac = Double(top) / Double(max(1, total - viewRows))
+            first = max(0, min(total - cap, top - Int(frac * Double(max(0, cap - viewRows)))))
+        }
+        return (first, tree.lineStart(first), top, total)
+    }
+
+    func appendQuads(_ view: EditorView, theme: EditorView.Theme, into quads: inout [Quad]) {
+        guard let p = place(view) else { return }
+        let buffer = view.buffer
+        if cachedVersion != buffer.version || cachedBuffer !== buffer || markSearch !== view.findHighlight {
+            lines = []
+            cachedVersion = buffer.version
+            cachedBuffer = buffer
+            markSearch = view.findHighlight
+        }
+        firstLine = p.first
+        topLine = p.top
+        let cap = capacity(view)
+        updateLines(view, from: p.firstStart, count: cap)
+
+        let sc = Float(view.scale)
+        let r = view.minimapRect
+        let x0 = Float(r.minX) * sc + 2
+        let lh = Float(Self.linePixels), cw = Float(Self.columnPixels)
+        // Viewport box.
+        let rowsVisible = Float(view.bounds.height / view.style.rowHeight)
+        let boxTop: Float
+        if view.tree.newlinesKnown {
+            boxTop = (Float(p.top - p.first) + Float(view.yOffset / view.style.rowHeight)) * lh
+        } else {
+            boxTop = 0
+        }
+        quads.append(.solid(Float(r.minX) * sc, boxTop, Float(r.width) * sc, rowsVisible * lh, theme.minimapBox))
+        // Primary cursor line.
+        let head = buffer.selection.head
+        for (k, line) in lines.prefix(cap).enumerated() {
+            let y = Float(k) * lh
+            if head >= line.start && (line.next.map { head < $0 } ?? true) {
+                quads.append(.solid(Float(r.minX) * sc, y, Float(r.width) * sc, lh, theme.selection))
+            }
+            for run in line.runs {
+                quads.append(.solid(x0 + Float(run >> 16) * cw, y, Float(run & 0xFFFF) * cw, lh - 0.5, theme.minimapText))
+            }
+            for m in line.marks {
+                quads.append(.solid(x0 + Float(m >> 16) * cw, y - 0.5, max(2, Float(m & 0xFFFF) * cw), lh + 1, theme.minimapMark))
+            }
+        }
+    }
+
+    /// Makes `lines` start at `start` with up to `count` entries, reusing cached lines.
+    private func updateLines(_ view: EditorView, from start: Int, count: Int) {
+        if let i = index(of: start) {
+            if i > 0 { lines.removeFirst(i) }
+        } else if let first = lines.first, start < first.start {
+            // Scrolled up: build the lines above the cache, if they are few.
+            var above: [Line] = []
+            var pos: Int? = start
+            while let p = pos, p < first.start, above.count < count { let l = makeLine(view, p); above.append(l); pos = l.next }
+            if pos == first.start { lines = above + lines } else { lines = above }
+        } else {
+            lines = []
+        }
+        if lines.isEmpty { lines.append(makeLine(view, start)) }
+        if lines.count > count { lines.removeLast(lines.count - count) }
+        while lines.count < count, let next = lines.last?.next { lines.append(makeLine(view, next)) }
+    }
+
+    private func index(of start: Int) -> Int? {
+        var lo = 0, hi = lines.count
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if lines[mid].start < start { lo = mid + 1 } else { hi = mid }
+        }
+        return lo < lines.count && lines[lo].start == start ? lo : nil
+    }
+
+    /// Runs and match marks of the line at `start`, from at most `columns` bytes of it.
+    private func makeLine(_ view: EditorView, _ start: Int) -> Line {
+        let tree = view.tree
+        let (end, next) = view.lineBounds(start)
+        let cols = columns(view)
+        let clipped = start..<min(end, start + cols * 2)
+        var runs: [UInt32] = []
+        var col = 0, runStart = -1
+        var colOfByte: [UInt16] = []
+        colOfByte.reserveCapacity(clipped.count + 1)
+        tree.forEachChunk(in: clipped) { chunk in
+            for b in chunk {
+                colOfByte.append(UInt16(min(col, 0xFFFF)))
+                if UTF8Util.isContinuation(b) { continue }
+                if col >= cols { return false }
+                let blank = b == 32 || b == 9 || b == 13
+                if blank {
+                    if runStart >= 0 { runs.append(UInt32(runStart) << 16 | UInt32(col - runStart)); runStart = -1 }
+                } else if runStart < 0 {
+                    runStart = col
+                }
+                col += b == 9 ? Self.tabColumns - col % Self.tabColumns : 1
+            }
+            return true
+        }
+        if runStart >= 0 { runs.append(UInt32(runStart) << 16 | UInt32(min(col, cols) - runStart)) }
+        var marks: [UInt32] = []
+        if let search = view.findHighlight, let found = search.matches(in: tree, ranges: [clipped], limit: 64)?.first {
+            for m in found {
+                let a = m.lowerBound - start, b = m.upperBound - start
+                guard a < colOfByte.count else { break }
+                let ca = Int(colOfByte[a]), cb = b < colOfByte.count ? Int(colOfByte[b]) : ca + 1
+                marks.append(UInt32(ca) << 16 | UInt32(max(1, cb - ca)))
+            }
+        }
+        return Line(start: start, next: next, runs: runs, marks: marks)
+    }
+
+    // MARK: Mouse
+
+    /// Document line under a point of the strip, from the last frame's placement.
+    func line(at point: NSPoint, in view: EditorView) -> Int {
+        let k = Int((point.y * view.scale / Self.linePixels).rounded(.down))
+        return max(0, firstLine + k)
+    }
+}
