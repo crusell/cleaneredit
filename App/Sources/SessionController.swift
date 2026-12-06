@@ -2,7 +2,7 @@ import AppKit
 import EditorCore
 import SessionCore
 
-/// Hot exit (PLAN 5). Every change to text, selections, scroll, tabs or the window frame schedules a capture:
+/// Hot exit (PLAN 5). Every change to text, selections, scroll, tabs or a window frame schedules a capture:
 /// 1 s after the last change, at least every 10 s while changes continue, and right away on tab switch,
 /// deactivation, sleep and quit. A capture builds the manifest records and immutable tree snapshots on the main
 /// thread (no I/O, no work proportional to text size) and hands them to a serial writer queue, which writes the
@@ -15,7 +15,8 @@ import SessionCore
 @MainActor
 final class SessionController {
     let store: SessionStore
-    weak var window: MainWindowController?
+    /// Every window is captured, front to back (PLAN 3.13).
+    weak var windows: WindowManager?
 
     /// PLAN 5 When: 1 s after the last change, at least every 10 s during continuous changes.
     var debounce: CFTimeInterval = 1
@@ -82,10 +83,17 @@ final class SessionController {
         if remaining > 0 { schedule(after: remaining) } else { flush() }
     }
 
+    /// Set while the windows of the last session are recreated: a capture of only some of them would commit a
+    /// generation without the others' snapshots, and the one after it would delete them. Captured once at the end.
+    var isRestoring = false {
+        didSet { if oldValue && !isRestoring { flush() } }
+    }
+
     /// Captures the session now. `wait` blocks until it is on disk (quit, sleep) and returns whether the write
     /// succeeded; without `wait` it returns true.
     @discardableResult
     func flush(wait: Bool = false) -> Bool {
+        if isRestoring { return true }
         timer?.cancel()
         timer = nil
         firstChange = nil
@@ -97,22 +105,33 @@ final class SessionController {
         var writes: [Write] = []
         var newSnapshots: [(tab: String, ref: Tab.SnapshotRef)] = []
         var needBookmarks: [(index: Int, url: URL)] = []
-        if let wc = window {
+        var tabIndex = 0          // across windows: writes and bookmarks address `manifest.tabs` through it
+        var windowRecords: [WindowRecord] = []
+        for wc in windows?.controllers ?? [] {
             wc.storeActiveViewState()
-            manifest.windowFrame = wc.window.map { NSStringFromRect($0.frame) }
-            if let f = wc.folder {
-                manifest.folderPath = f.url.path
-                manifest.folderBookmark = f.bookmark
-                manifest.sidebarHidden = !wc.isSidebarVisible
+            var w = WindowRecord()
+            if let window = wc.window {
+                w.frame = NSStringFromRect(wc.isFullScreen ? wc.normalFrame ?? window.frame : window.frame)
+                w.isFullScreen = wc.isFullScreen
+                if let screen = window.screen, let id = screen.displayID {
+                    w.screen = ScreenRecord(displayID: id, frame: NSStringFromRect(screen.visibleFrame))
+                }
             }
-            manifest.sidebarWidth = Double(wc.sidebarWidth)
+            if let f = wc.folder {
+                w.folderPath = f.url.path
+                w.folderBookmark = f.bookmark
+                w.sidebarHidden = !wc.isSidebarVisible
+            }
+            w.sidebarWidth = Double(wc.sidebarWidth)
             // Results tabs are not part of the session; the active index counts document tabs only.
             let documentTabs = wc.tabs.filter { $0.findResults == nil }
-            manifest.activeTab = wc.activeTab.flatMap { a in documentTabs.firstIndex { $0 === a } }
+            w.activeTab = wc.activeTab.flatMap { a in documentTabs.firstIndex { $0 === a } }
                 ?? (documentTabs.isEmpty ? nil : 0)
-            for (i, tab) in documentTabs.enumerated() {
+            for tab in documentTabs {
+                let i = tabIndex
+                tabIndex += 1
                 if let r = tab.record {             // restored and not loaded yet: unchanged
-                    manifest.tabs.append(r)
+                    w.tabs.append(r)
                     continue
                 }
                 var r = TabRecord(id: tab.id, path: tab.url?.path)
@@ -144,13 +163,13 @@ final class SessionController {
                             if let plan = journalPlan(tab, tree, generation: gen) {
                                 ref = Tab.SnapshotRef(name: nil, journal: plan.record, length: tree.byteCount,
                                                       version: doc.buffer.version, capture: gen)
-                                writes.append(Write(index: manifest.tabs.count, tab: tab.id, tree: tree, journal: plan,
+                                writes.append(Write(index: i, tab: tab.id, tree: tree, journal: plan,
                                                     fallbackName: SessionStore.snapshotName(tab: tab.id, revision: gen)))
                                 r.journal = plan.record
                             } else {
                                 ref = Tab.SnapshotRef(name: SessionStore.snapshotName(tab: tab.id, revision: gen), journal: nil,
                                                       length: tree.byteCount, version: doc.buffer.version, capture: gen)
-                                writes.append(Write(index: manifest.tabs.count, tab: tab.id, tree: tree, journal: nil,
+                                writes.append(Write(index: i, tab: tab.id, tree: tree, journal: nil,
                                                     fallbackName: ref.name!))
                                 r.snapshot = ref.name
                                 r.snapshotLength = ref.length
@@ -163,9 +182,11 @@ final class SessionController {
                         tab.pendingSnapshot = nil
                     }
                 }
-                manifest.tabs.append(r)
+                w.tabs.append(r)
             }
+            windowRecords.append(w)
         }
+        manifest.windows = windowRecords
         let retire = retiring
         let mainMs = Perf.ms(Perf.now() - start)
         Perf.signposter.endInterval("session capture", state)
@@ -174,13 +195,17 @@ final class SessionController {
         let job: @Sendable () -> Bool = { [weak self, manifest, writes, needBookmarks, newSnapshots] in
             let t0 = Perf.now()
             var m = manifest
+            // Flat tab index (as in `manifest.tabs`) to (window, tab).
+            var slots: [(Int, Int)] = []
+            for (w, win) in m.windows.enumerated() { for t in win.tabs.indices { slots.append((w, t)) } }
             var snapshots = newSnapshots
             var made: [(tab: String, path: String, data: Data)] = []
             for (i, url) in needBookmarks {
                 guard let d = try? url.bookmarkData(options: [.withSecurityScope], includingResourceValuesForKeys: nil,
                                                     relativeTo: nil) else { continue }
-                m.tabs[i].bookmark = d
-                made.append((m.tabs[i].id, url.path, d))
+                let (w, t) = slots[i]
+                m.windows[w].tabs[t].bookmark = d
+                made.append((m.windows[w].tabs[t].id, url.path, d))
             }
             var ok = true
             var deleted: Set<String> = []
@@ -192,9 +217,10 @@ final class SessionController {
                     } else {
                         // Small tier, or a journal whose files are gone: full text.
                         try store.writeSnapshot(w.tree, name: w.fallbackName)
-                        m.tabs[w.index].journal = nil
-                        m.tabs[w.index].snapshot = w.fallbackName
-                        m.tabs[w.index].snapshotLength = w.tree.byteCount
+                        let (wi, ti) = slots[w.index]
+                        m.windows[wi].tabs[ti].journal = nil
+                        m.windows[wi].tabs[ti].snapshot = w.fallbackName
+                        m.windows[wi].tabs[ti].snapshotLength = w.tree.byteCount
                         if let k = snapshots.firstIndex(where: { $0.tab == w.tab }) {
                             let old = snapshots[k].ref
                             snapshots[k].ref = Tab.SnapshotRef(name: w.fallbackName, journal: nil, length: old.length,
@@ -312,8 +338,8 @@ final class SessionController {
 
     private func committed(ok: Bool, snapshots: [(tab: String, ref: Tab.SnapshotRef)],
                            bookmarks: [(tab: String, path: String, data: Data)], addWritten: [(tab: String, written: Int)]) {
-        guard let wc = window else { return }
-        func tab(_ id: String) -> Tab? { wc.tabs.first { $0.id == id } }
+        // By id in any window: a tab may have moved to another window since the capture.
+        func tab(_ id: String) -> Tab? { windows?.locate(tabID: id)?.1 }
         for b in bookmarks { tab(b.tab)?.bookmark = (b.path, b.data) }
         guard ok else { return }
         for a in addWritten {

@@ -1,7 +1,9 @@
 import AppKit
 
 /// Minimal custom tab bar (PLAN 3.10): dirty dot, close button, drag to reorder, overflow menu. Drawn on the
-/// system header material so the macOS 26 appearance comes from the system.
+/// system header material so the macOS 26 appearance comes from the system. Tabs drag to other windows' tab bars
+/// and out of the window into a new one (PLAN 3.13): a drag that leaves the bar vertically becomes a dragging
+/// session carrying the tab's id.
 @MainActor
 final class TabBarView: NSView {
     struct Item: Equatable {
@@ -21,6 +23,14 @@ final class TabBarView: NSView {
     var onSelect: ((Int) -> Void)?
     var onClose: ((Int) -> Void)?
     var onMove: ((Int, Int) -> Void)?
+    /// The id of tab `i` if it can leave the window (drag to another window or out), else nil.
+    var draggableID: ((Int) -> String?)?
+    /// A tab (by id, from any window) was dropped at insertion index `i` of this bar.
+    var onDropTab: ((String, Int) -> Void)?
+    /// A tab dragged out of this bar was dropped where no tab bar took it: screen point of the drop.
+    var onTearOff: ((String, NSPoint) -> Void)?
+
+    static let tabType = NSPasteboard.PasteboardType("org.cleaneredit.tab")
 
     private let background = NSVisualEffectView()
     private let strip = TabStrip()
@@ -93,6 +103,12 @@ final class TabBarView: NSView {
         return visible.contains(i) ? i : nil
     }
 
+    /// Insertion index (0...items.count) for a drop at strip x.
+    func insertionIndex(at x: CGFloat) -> Int {
+        guard tabWidth > 0 else { return items.count }
+        return min(max(0, visible.lowerBound + Int((max(0, x) / tabWidth).rounded())), items.count)
+    }
+
     func closeRect(forTab i: Int) -> NSRect {
         let r = rect(forTab: i)
         return NSRect(x: r.maxX - 24, y: r.midY - 8, width: 16, height: 16)
@@ -117,8 +133,10 @@ final class TabBarView: NSView {
 
 /// Draws the visible tabs and handles clicks, hover and dragging.
 @MainActor
-private final class TabStrip: NSView {
+private final class TabStrip: NSView, NSDraggingSource {
     weak var bar: TabBarView?
+    /// Insertion point shown while another tab is dragged over the bar.
+    private var dropIndex: Int? { didSet { if dropIndex != oldValue { needsDisplay = true } } }
     private var hover: Int?
     private var hoverClose = false
     private var dragging: Int?
@@ -126,6 +144,13 @@ private final class TabStrip: NSView {
     private var pressedClose: Int?
 
     override var isFlipped: Bool { true }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        registerForDraggedTypes([TabBarView.tabType])
+    }
+
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
 
     private static let titleStyle: NSParagraphStyle = {
         let para = NSMutableParagraphStyle()
@@ -178,6 +203,11 @@ private final class TabStrip: NSView {
                 NSBezierPath(ovalIn: close.insetBy(dx: 4, dy: 4)).fill()
             }
         }
+        if let d = dropIndex {
+            let x = CGFloat(d - bar.visible.lowerBound) * bar.tabWidth
+            NSColor.controlAccentColor.setFill()
+            NSRect(x: min(max(0, x - 1), bounds.width - 2), y: 3, width: 2, height: bounds.height - 6).fill()
+        }
     }
 
     private func drawCross(in r: NSRect) {
@@ -219,11 +249,68 @@ private final class TabStrip: NSView {
     }
 
     override func mouseDragged(with event: NSEvent) {
-        guard let bar, let from = dragging, abs(point(event).x - dragStartX) > 4 else { return }
-        let x = min(max(0, point(event).x), bounds.width - 1)
+        guard let bar, let from = dragging else { return }
+        let p = point(event)
+        // Leaving the bar vertically: the tab can go to another window or out into a new one.
+        if p.y < -12 || p.y > bounds.height + 12, let id = bar.draggableID?(from) {
+            dragging = nil
+            beginTabDrag(from, id: id, event: event)
+            return
+        }
+        guard abs(p.x - dragStartX) > 4 else { return }
+        let x = min(max(0, p.x), bounds.width - 1)
         guard let to = bar.tab(at: x), to != from else { return }
         bar.onMove?(from, to)
         dragging = to
+    }
+
+    // MARK: Dragging tabs between windows (PLAN 3.13)
+
+    private func beginTabDrag(_ i: Int, id: String, event: NSEvent) {
+        guard let bar else { return }
+        let item = NSPasteboardItem()
+        item.setString(id, forType: TabBarView.tabType)
+        let drag = NSDraggingItem(pasteboardWriter: item)
+        let r = bar.rect(forTab: i).intersection(bounds)
+        let image = NSImage(size: r.size)
+        if let rep = bitmapImageRepForCachingDisplay(in: r) {
+            cacheDisplay(in: r, to: rep)
+            image.addRepresentation(rep)
+        }
+        drag.setDraggingFrame(r, contents: image)
+        hover = nil
+        beginDraggingSession(with: [drag], event: event, source: self)
+    }
+
+    func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
+        context == .withinApplication ? .move : []
+    }
+
+    func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) {
+        // No tab bar took it: the tab becomes a new window where it was dropped.
+        guard operation == [], let bar,
+              let id = session.draggingPasteboard.string(forType: TabBarView.tabType) else { return }
+        bar.onTearOff?(id, screenPoint)
+    }
+
+    private func dropOperation(_ info: NSDraggingInfo) -> NSDragOperation {
+        guard let bar, bar.onDropTab != nil, info.draggingPasteboard.string(forType: TabBarView.tabType) != nil else {
+            dropIndex = nil
+            return []
+        }
+        dropIndex = bar.insertionIndex(at: convert(info.draggingLocation, from: nil).x)
+        return .move
+    }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation { dropOperation(sender) }
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation { dropOperation(sender) }
+    override func draggingExited(_ sender: NSDraggingInfo?) { dropIndex = nil }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        defer { dropIndex = nil }
+        guard let bar, let id = sender.draggingPasteboard.string(forType: TabBarView.tabType) else { return false }
+        bar.onDropTab?(id, bar.insertionIndex(at: convert(sender.draggingLocation, from: nil).x))
+        return true
     }
 
     override func mouseUp(with event: NSEvent) {

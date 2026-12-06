@@ -1,3 +1,4 @@
+import CoreGraphics
 import EditorCore
 import Foundation
 
@@ -52,14 +53,14 @@ public struct TabRecord: Codable, Equatable, Sendable {
     }
 }
 
-/// The session manifest (PLAN 5): window frame, tabs in order, active tab, and the window's folder (PLAN 3.11).
-/// The folder fields are optional, so manifests from before Phase 5 still decode (same schema version).
-public struct SessionManifest: Codable, Equatable, Sendable {
-    public static let schemaVersion = 1
-
-    public var generation: UInt64
-    /// `NSStringFromRect` of the window frame.
-    public var windowFrame: String?
+/// One window in the session manifest (PLAN 3.13, 5 Stored): frame, screen, full screen, tabs in order, active
+/// tab, and the window's folder (PLAN 3.11).
+public struct WindowRecord: Codable, Equatable, Sendable {
+    /// `NSStringFromRect` of the window frame; in full screen, the frame it returns to.
+    public var frame: String?
+    /// The screen the window was on, so it can return there if the screens were rearranged.
+    public var screen: ScreenRecord?
+    public var isFullScreen: Bool
     public var activeTab: Int?
     public var tabs: [TabRecord]
     /// The open folder: display path and security-scoped bookmark (PLAN 4 File access).
@@ -68,10 +69,12 @@ public struct SessionManifest: Codable, Equatable, Sendable {
     public var sidebarWidth: Double?
     public var sidebarHidden: Bool?
 
-    public init(generation: UInt64 = 0, windowFrame: String? = nil, activeTab: Int? = nil, tabs: [TabRecord] = [],
-                folderPath: String? = nil, folderBookmark: Data? = nil, sidebarWidth: Double? = nil, sidebarHidden: Bool? = nil) {
-        self.generation = generation
-        self.windowFrame = windowFrame
+    public init(frame: String? = nil, screen: ScreenRecord? = nil, isFullScreen: Bool = false, activeTab: Int? = nil,
+                tabs: [TabRecord] = [], folderPath: String? = nil, folderBookmark: Data? = nil,
+                sidebarWidth: Double? = nil, sidebarHidden: Bool? = nil) {
+        self.frame = frame
+        self.screen = screen
+        self.isFullScreen = isFullScreen
         self.activeTab = activeTab
         self.tabs = tabs
         self.folderPath = folderPath
@@ -79,10 +82,86 @@ public struct SessionManifest: Codable, Equatable, Sendable {
         self.sidebarWidth = sidebarWidth
         self.sidebarHidden = sidebarHidden
     }
+}
 
+/// A display: its `CGDirectDisplayID` and (visible) frame when the session was written.
+public struct ScreenRecord: Codable, Equatable, Sendable {
+    public var displayID: UInt32
+    public var frame: String
+
+    public init(displayID: UInt32, frame: String) {
+        self.displayID = displayID
+        self.frame = frame
+    }
+}
+
+/// Where a restored window goes (PLAN 3.13): back on its own screen at the same place relative to it (screens
+/// may have been rearranged), else where it was if that is still on a screen, else nil (default placement).
+public enum WindowPlacement {
+    public static func frame(_ frame: CGRect, on saved: ScreenRecord?, screens: [(id: UInt32, frame: CGRect)]) -> CGRect? {
+        guard frame.width > 0, frame.height > 0 else { return nil }
+        if let saved, let screen = screens.first(where: { $0.id == saved.displayID })?.frame {
+            let old = NSRectFromString(saved.frame)
+            var r = frame
+            r.origin.x += screen.minX - old.minX
+            r.origin.y += screen.minY - old.minY
+            r.size.width = min(r.width, screen.width)
+            r.size.height = min(r.height, screen.height)
+            // Keep it on that screen (a smaller screen now has the same ID, e.g. another resolution).
+            r.origin.x = min(max(r.minX, screen.minX), screen.maxX - r.width)
+            r.origin.y = min(max(r.minY, screen.minY), screen.maxY - r.height)
+            return r
+        }
+        return screens.contains { $0.frame.intersects(frame) } ? frame : nil
+    }
+}
+
+/// The session manifest (PLAN 5): every window (PLAN 3.13), front to back.
+/// Schema 2; a schema 1 manifest (one window, before Phase 8) is read as one window.
+public struct SessionManifest: Codable, Equatable, Sendable {
+    public static let schemaVersion = 2
+
+    public var generation: UInt64
+    /// Front to back.
+    public var windows: [WindowRecord]
+
+    public init(generation: UInt64 = 0, windows: [WindowRecord] = []) {
+        self.generation = generation
+        self.windows = windows
+    }
+
+    /// A one-window manifest.
+    public init(generation: UInt64 = 0, windowFrame: String? = nil, activeTab: Int? = nil, tabs: [TabRecord],
+                folderPath: String? = nil, folderBookmark: Data? = nil, sidebarWidth: Double? = nil, sidebarHidden: Bool? = nil) {
+        self.init(generation: generation, windows: [
+            WindowRecord(frame: windowFrame, activeTab: activeTab, tabs: tabs, folderPath: folderPath,
+                         folderBookmark: folderBookmark, sidebarWidth: sidebarWidth, sidebarHidden: sidebarHidden),
+        ])
+    }
+
+    /// Every tab of every window.
+    public var tabs: [TabRecord] { windows.flatMap(\.tabs) }
     public var snapshotNames: Set<String> { Set(tabs.compactMap(\.snapshot)) }
     /// Every file in `buffers/` this manifest needs: text snapshots and large-tier journal files.
     public var referencedFiles: Set<String> { snapshotNames.union(tabs.flatMap { $0.journal?.files ?? [] }) }
+}
+
+/// Schema 1 (Phases 2–7): one window's fields at the top level.
+struct SessionManifestV1: Codable {
+    var generation: UInt64
+    var windowFrame: String?
+    var activeTab: Int?
+    var tabs: [TabRecord]
+    var folderPath: String?
+    var folderBookmark: Data?
+    var sidebarWidth: Double?
+    var sidebarHidden: Bool?
+
+    var upgraded: SessionManifest {
+        SessionManifest(generation: generation, windowFrame: windowFrame, activeTab: activeTab, tabs: tabs,
+                        folderPath: folderPath, folderBookmark: folderBookmark, sidebarWidth: sidebarWidth,
+                        sidebarHidden: sidebarHidden)
+    }
 }
 
 public enum SessionStoreError: Error, Equatable {
@@ -372,10 +451,23 @@ public final class SessionStore: @unchecked Sendable {
     /// Nil if the data is not a manifest of this schema or the checksum does not match.
     public static func decode(_ data: Data) -> SessionManifest? {
         guard let env = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
-              env["schema"] as? Int == SessionManifest.schemaVersion,
+              let schema = env["schema"] as? Int,
               let payload = env["payload"] as? Data,
               env["checksum"] as? String == String(FNV1a.hash(payload), radix: 16) else { return nil }
-        return try? PropertyListDecoder().decode(SessionManifest.self, from: payload)
+        switch schema {
+        case SessionManifest.schemaVersion: return try? PropertyListDecoder().decode(SessionManifest.self, from: payload)
+        case 1: return (try? PropertyListDecoder().decode(SessionManifestV1.self, from: payload))?.upgraded
+        default: return nil
+        }
+    }
+
+    /// Schema 1 encoding, for tests of the upgrade path.
+    static func encodeV1(_ m: SessionManifestV1) throws -> Data {
+        let enc = PropertyListEncoder()
+        enc.outputFormat = .binary
+        let payload = try enc.encode(m)
+        let envelope: [String: Any] = ["schema": 1, "checksum": String(FNV1a.hash(payload), radix: 16), "payload": payload]
+        return try PropertyListSerialization.data(fromPropertyList: envelope, format: .binary, options: 0)
     }
 
     // MARK: Orphans (Recover…)

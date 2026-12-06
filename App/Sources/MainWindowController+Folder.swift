@@ -6,19 +6,35 @@ extension MainWindowController {
     // MARK: Opening files
 
     /// Opens `urls` as tabs. Only the last one is loaded now; the others load when first activated (PLAN 3.10).
-    func open(_ urls: [URL]) {
-        guard !urls.isEmpty else { return }
+    /// A file already open in another window is not opened twice (PLAN 3.13): if it is the last one, that window
+    /// and tab are focused instead. Returns the window showing the last file.
+    @discardableResult
+    func open(_ urls: [URL]) -> MainWindowController {
+        guard !urls.isEmpty else { return self }
         var last: Int?
+        var elsewhere: (MainWindowController, Tab)?
         var insertAt: Int?          // keep the order of `urls`; each new tab goes after the previous one
         for url in urls {
             NSDocumentController.shared.noteNewRecentDocumentURL(url)
-            if let i = index(of: url) { last = i; continue }
+            if let i = index(of: url) { last = i; elsewhere = nil; continue }
+            if let (wc, tab) = manager?.locate(url) {
+                elsewhere = (wc, tab)
+                continue
+            }
+            elsewhere = nil
             add(Tab(url: url), activate: false, at: insertAt)
             last = index(of: url)
             insertAt = last.map { $0 + 1 }
         }
+        if let (wc, tab) = elsewhere, let i = wc.tabs.firstIndex(where: { $0 === tab }) {
+            if let last, last != activeIndex { activate(last) }
+            wc.activate(i)
+            manager?.focus(wc)
+            return wc
+        }
         if let last { activate(last) }
-        window?.makeKeyAndOrderFront(nil)
+        if let manager { manager.focus(self) } else { window?.makeKeyAndOrderFront(nil) }
+        return self
     }
 
     // MARK: Folder
@@ -236,18 +252,22 @@ extension MainWindowController {
         tab.findResults?.findField.selectText(nil)
     }
 
-    /// The loaded document of an open tab whose file is `rel` in the folder.
+    /// Loaded documents of every window (one buffer per file, PLAN 3.13), or of this one without a manager.
+    private var allDocuments: [Document] { manager?.documents ?? tabs.compactMap(\.document) }
+
+    /// The loaded document, in any window, whose file is `rel` in the folder.
     func openBuffer(_ rel: String) -> Document? {
         guard let f = folder else { return nil }
-        return tabs.lazy.compactMap(\.document).first { d in d.url.flatMap(f.relativePath) == rel }
+        return allDocuments.first { d in d.url.flatMap(f.relativePath) == rel }
     }
 
-    /// Open documents in the folder by relative path: their text is searched instead of the file (PLAN 3.11).
+    /// Open documents in the folder by relative path, from every window: their text is searched instead of the
+    /// file (PLAN 3.11).
     func folderBuffers() -> [String: PieceTree] {
         guard let f = folder else { return [:] }
         var out: [String: PieceTree] = [:]
-        for t in tabs {
-            if let d = t.document, let url = d.url, let rel = f.relativePath(url) { out[rel] = d.tree }
+        for d in allDocuments {
+            if let url = d.url, let rel = f.relativePath(url) { out[rel] = d.tree }
         }
         return out
     }
@@ -313,7 +333,9 @@ extension MainWindowController {
             doc.replaceAll(search, with: template) { [weak self] result in
                 remaining -= 1
                 if case .success(let n)? = result { replaced += n } else { failures.append(rel) }
-                if doc === self?.activeDocument { self?.editorView.textChanged() }
+                if let m = self?.manager { m.textChanged(doc) } else if doc === self?.activeDocument {
+                    self?.editorView.textChanged()
+                }
                 self?.refresh()
                 finish()
             }
@@ -321,8 +343,9 @@ extension MainWindowController {
         finish()
     }
 
-    /// The document for `url`: its open tab's (loaded now if needed), or a new background tab.
+    /// The document for `url`: its open tab's in any window (loaded now if needed), or a new background tab here.
     func loadedDocument(for url: URL) throws -> Document {
+        if index(of: url) == nil, let (wc, _) = manager?.locate(url), wc !== self { return try wc.loadedDocument(for: url) }
         let tab: Tab
         if let i = index(of: url) { tab = tabs[i] } else {
             tab = Tab(url: url)
@@ -337,13 +360,14 @@ extension MainWindowController {
     /// Opens a find result: the file's tab, with the match selected and centered.
     func openMatch(_ rel: String, _ range: Range<Int>) {
         guard let f = folder else { return }
-        open([f.absoluteURL(rel)])
-        guard let doc = activeDocument, doc.url.flatMap(f.relativePath) == rel else { return }
+        // The file may be open in another window: the match is shown there.
+        let wc = open([f.absoluteURL(rel)])
+        guard let doc = wc.activeDocument, doc.url.flatMap(f.relativePath) == rel else { return }
         let n = doc.tree.byteCount
         doc.buffer.selection = Selection(anchor: min(range.lowerBound, n), head: min(range.upperBound, n))
-        editorView.center(offset: min(range.lowerBound, n))
-        editorView.selectionChanged()
-        window?.makeFirstResponder(editorView)
+        wc.editorView.center(offset: min(range.lowerBound, n))
+        wc.editorView.selectionChanged()
+        wc.window?.makeFirstResponder(wc.editorView)
     }
 }
 

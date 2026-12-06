@@ -32,7 +32,12 @@ enum MainMenu {
         newTab.target = target
         newTab.isHidden = true                  // Cmd-T works, one visible item
         newTab.allowsKeyEquivalentWhenHidden = true
+        file.addItem(withTitle: "New Window", action: #selector(AppDelegate.newWindow(_:)), keyEquivalent: "N").target = target
         file.addItem(withTitle: "Open…", action: #selector(AppDelegate.openDocument(_:)), keyEquivalent: "o").target = target
+        let openNew = file.addItem(withTitle: "Open in New Window…", action: #selector(AppDelegate.openDocumentInNewWindow(_:)),
+                                   keyEquivalent: "o")
+        openNew.keyEquivalentModifierMask = [.command, .option]
+        openNew.target = target
         file.addItem(withTitle: "Open Folder…", action: #selector(AppDelegate.openFolderPanel(_:)), keyEquivalent: "O").target = target
         // AppKit fills the menu that contains clearRecentDocuments: with the recent documents.
         let recent = NSMenu(title: "Open Recent")
@@ -128,6 +133,9 @@ enum MainMenu {
             syntax.addItem(withTitle: l.displayName, action: #selector(MainWindowController.setSyntax(_:)), keyEquivalent: "").tag = i
         }
         view.addItem(withTitle: "Syntax", action: nil, keyEquivalent: "").submenu = syntax
+        view.addItem(.separator())
+        view.addItem(withTitle: "Enter Full Screen", action: #selector(NSWindow.toggleFullScreen(_:)),
+                     keyEquivalent: "f").keyEquivalentModifierMask = [.command, .control]
         add(view, title: "View", to: main)
 
         let go = NSMenu(title: "Go")
@@ -143,6 +151,10 @@ enum MainMenu {
         window.addItem(.separator())
         window.addItem(withTitle: "Show Next Tab", action: #selector(MainWindowController.selectNextTab(_:)), keyEquivalent: "}")
         window.addItem(withTitle: "Show Previous Tab", action: #selector(MainWindowController.selectPreviousTab(_:)), keyEquivalent: "{")
+        window.addItem(withTitle: "Move Tab to New Window", action: #selector(MainWindowController.moveTabToNewWindow(_:)), keyEquivalent: "")
+        window.addItem(.separator())
+        window.addItem(withTitle: "Bring All to Front", action: #selector(NSApplication.arrangeInFront(_:)), keyEquivalent: "")
+        // AppKit lists the windows below (windowsMenu); ⌘` cycles through them.
         add(window, title: "Window", to: main)
         NSApp.windowsMenu = window
         return main

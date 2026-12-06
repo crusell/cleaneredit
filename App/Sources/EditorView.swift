@@ -185,7 +185,7 @@ final class EditorView: NSView {
         self.renderer = renderer
         encoder = FrameEncoder(renderer: renderer)
         shaperScale = NSScreen.main?.backingScaleFactor ?? 2
-        shaper = LineShaper(style: TextStyle(scale: shaperScale))
+        shaper = LineShaper.shared(scale: shaperScale)
         super.init(frame: NSRect(x: 0, y: 0, width: 800, height: 600))
         wantsLayer = true
         layerContentsRedrawPolicy = .duringViewResize
@@ -296,8 +296,7 @@ final class EditorView: NSView {
         super.viewDidChangeBackingProperties()
         if shaperScale != scale {
             shaperScale = scale
-            shaper = LineShaper(style: TextStyle(scale: scale))
-            renderer.atlas.purge()
+            shaper = LineShaper.shared(scale: scale)
         }
         updateDrawableSize()
     }
@@ -307,7 +306,25 @@ final class EditorView: NSView {
         needsDisplay = true
     }
 
+    /// The window is minimized or fully covered (PLAN 3.13): the layer gives back its full-size drawables (a 1×1
+    /// frame replaces the last one shown) and nothing is drawn until it shows again, when a frame is drawn at once.
+    var isHiddenFromScreen = false {
+        didSet {
+            guard isHiddenFromScreen != oldValue, !Self.renderOffscreen else { return }
+            if isHiddenFromScreen {
+                metalLayer.drawableSize = CGSize(width: 1, height: 1)
+                _ = encoder.draw([], layer: metalLayer, clear: Theme.current(dark: isDark).background)
+            } else {
+                updateDrawableSize()
+                renderFrame()
+            }
+        }
+    }
+
+    private var isDark: Bool { effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua }
+
     private func updateDrawableSize() {
+        guard !isHiddenFromScreen || Self.renderOffscreen else { return }
         metalLayer.contentsScale = scale
         caretLayer.contentsScale = scale
         let size = CGSize(width: (bounds.width * scale).rounded(), height: (bounds.height * scale).rounded())
@@ -580,13 +597,15 @@ final class EditorView: NSView {
 
     // MARK: Drawing
 
-    override func updateLayer() { renderFrame() }
+    override func updateLayer() {
+        // Hidden: drawn when it shows again (isHiddenFromScreen).
+        if !isHiddenFromScreen || Self.renderOffscreen { renderFrame() }
+    }
 
     func renderFrame() {
         let start = Perf.now()
         let state = Perf.signposter.beginInterval("Frame")
-        let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        let theme = Theme.current(dark: dark)
+        let theme = Theme.current(dark: isDark)
         let quads = buildQuads(theme: theme)
         updateCaret(theme: theme)
         updateScroller()

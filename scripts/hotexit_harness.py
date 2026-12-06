@@ -18,6 +18,13 @@ Pass conditions per run:
 --folder (Phase 5): the files' directory is opened as the window's folder too (same Apple Event); the restored
 session must bring it back (same real path, sidebar shown, index built with every file) along with the tabs.
 
+--windows W (Phase 8): W folders of 5 files each (Fixtures/hotexit/w0, w1, ...) are opened by one Apple Event;
+the app puts each folder in its own window and each file in its folder's window, adds 2 Untitled tabs per window,
+and during the run also switches windows and moves tabs between windows. The restore must bring back every window
+with its folder and its tabs in order, active tab, text, selection and scroll (windows matched by folder).
+
+Tabs are identified by their session id (kept by a restore), windows by folder (or by position without folders).
+
 --large FIXTURE (Phase 3): file 13 is an APFS clone of FIXTURE (the 1 GB log) named big.log. The app dirties it
 before "ready" and writes the session, so every kill leaves a dirty 1 GB buffer. Its state is a digest of its piece
 spans (see HotExitHarness.digest); additionally it must come back restored from the large-tier journal, dirty, and
@@ -43,6 +50,7 @@ FILES = 14
 EXTRA_ARGS = []   # --debounce-override sets ["--debounce", X]: a negative control that must fail
 LARGE = None      # path of the fixture cloned as big.log (--large)
 FOLDER = False    # also open Fixtures/hotexit as the window's folder (--folder)
+WINDOWS = 1       # --windows W: W folders, one window each
 LARGE_THRESHOLD = 8 << 20
 
 
@@ -70,9 +78,12 @@ def fnv(data: bytes) -> str:
 
 
 def make_files(directory, rng):
-    """Writes the files; returns [(path, encoding, utf8 text bytes as the editor holds them)]."""
+    """Writes the files; returns [(path, encoding, utf8 text bytes as the editor holds them)]. With several windows,
+    file k goes to folder w(k % WINDOWS)."""
     shutil.rmtree(directory, ignore_errors=True)
     os.makedirs(directory)
+    for w in range(WINDOWS if WINDOWS > 1 else 0):
+        os.makedirs(os.path.join(directory, f"w{w}"))
     out = []
     for k in range(FILES):
         if LARGE and k == FILES - 1:
@@ -88,7 +99,8 @@ def make_files(directory, rng):
                 extra += " 日本語 😀"
             lines.append(f"file {k} line {i}{extra}")
         text = "\n".join(lines) + "\n"
-        path = os.path.join(directory, f"f{k:02d}.txt")
+        sub = f"w{k % WINDOWS}" if WINDOWS > 1 else ""
+        path = os.path.join(directory, sub, f"f{k:02d}.txt")
         if k == 1:
             text = text.replace("\n", "\r\n")
             raw, enc = text.encode(), "utf-8"
@@ -138,111 +150,127 @@ def same_state(a, b):
             and a["sc"][0] == b["sc"][0] and abs(a["sc"][1] - b["sc"][1]) < 1e-6 and abs(a["sc"][2] - b["sc"][2]) < 1e-6)
 
 
+def same_layout(a, b):
+    """Two window layouts are the same: same windows (by folder, else by position), each with the same tabs in the
+    same order and the same active tab. Window order (front to back) is not compared."""
+    if len(a) != len(b):
+        return False
+    key = (lambda w: w["folder"]) if all(w.get("folder") for w in a) else None
+    if key:
+        a, b = sorted(a, key=key), sorted(b, key=key)
+    return all(x.get("folder") == y.get("folder") and list(x["tabs"]) == list(y["tabs"]) and x["active"] == y["active"]
+               for x, y in zip(a, b))
+
+
 def check(drive, verify, files, kill_t, errors):
     """Returns the lost-typing window in seconds (kill time minus the first edit not restored), or None."""
     ready = next(e for e in drive if e["event"] == "ready")
-    layout, ready_t = ready["tabs"], ready["t"]
+    meta, ready_t = ready["tabs"], ready["t"]
     states = [e for e in drive if e["event"] == "s"]
+    layouts = [e for e in drive if e["event"] == "L"]
 
     # G: the latest moment whose state the debounce guarantees reached disk before the kill.
     cands = [kill_t - MAX_DELAY - EPS, ready_t]
-    times = [e["t"] for e in states]
+    times = sorted([e["t"] for e in states] + [e["t"] for e in layouts])
     for j, t in enumerate(times):
         nxt = times[j + 1] if j + 1 < len(times) else kill_t
         if nxt - t > DEBOUNCE + EPS and t + DEBOUNCE + EPS < kill_t:
             cands.append(t)
-    prev_active = ready["active"]
-    for e in states:
-        if e["i"] != prev_active and e["t"] + EPS < kill_t:
-            cands.append(e["t"])          # tab switch: captured right away
-        prev_active = e["i"]
+    for e in layouts:                 # tab switch or tab moved to another window: captured right away
+        if e["t"] + EPS < kill_t:
+            cands.append(e["t"])
     g = max(c for c in cands if c <= kill_t)
 
     by_path = {p: (enc, data) for p, enc, data in files}
-    initial = []
+    initial = {}
     big = None
-    for i, t in enumerate(layout):
+    for tid, t in meta.items():
         data = by_path[t["path"]][1] if t["kind"] == "file" else b""
         if data is None:
-            big = i
+            big = tid
             size = os.path.getsize(t["path"])
-            initial.append({"h": span_digest(size), "n": size, "sel": [0, 0], "sc": [0, 0.0, 0.0]})
+            initial[tid] = {"h": span_digest(size), "n": size, "sel": [0, 0], "sc": [0, 0.0, 0.0]}
         else:
-            initial.append({"h": fnv(data), "n": len(data), "sel": [0, 0], "sc": [0, 0.0, 0.0]})
-    timeline = [[(ready_t, initial[i])] for i in range(len(layout))]
-    actives = [(ready_t, ready["active"])]
+            initial[tid] = {"h": fnv(data), "n": len(data), "sel": [0, 0], "sc": [0, 0.0, 0.0]}
+    timeline = {tid: [(ready_t, initial[tid])] for tid in meta}
     for e in states:
-        timeline[e["i"]].append((e["t"], e))
-        actives.append((e["t"], e["i"]))
+        timeline[e["id"]].append((e["t"], e))
+    layout_series = [(ready_t, ready["windows"])] + [(e["t"], e["windows"]) for e in layouts]
 
     def acceptable(series):
         before = [v for t, v in series if t <= g]
         return ([before[-1]] if before else []) + [v for t, v in series if g < t <= kill_t]
 
     restored = next((e for e in verify if e["event"] == "restored"), None)
-    tabs = {e["i"]: e for e in verify if e["event"] == "tab"}
+    tabs = {e["id"]: e for e in verify if e["event"] == "tab"}
     if restored is None:
         errors.append("verify: no restore report")
         return None
-    if restored["count"] != len(layout):
-        errors.append(f"tab count {restored['count']} != {len(layout)}")
+    if restored["count"] != len(meta):
+        errors.append(f"tab count {restored['count']} != {len(meta)}")
         return None
-    if FOLDER:
-        want = ready.get("folder")
-        if not want:
-            errors.append("drive: no folder open at ready")
-        elif restored.get("folder") != want:
-            errors.append(f"folder {restored.get('folder')} != {want}")
-        elif not restored.get("sidebar"):
-            errors.append("folder restored without its sidebar")
-        elif restored.get("folderFiles", -1) < len(files):
-            errors.append(f"folder index has {restored.get('folderFiles')} files, expected >= {len(files)}")
-    if restored["active"] not in acceptable(actives):
-        errors.append(f"active tab {restored['active']} not in {acceptable(actives)}")
+    got = restored["windows"]
+    if not any(same_layout(got, want) for want in acceptable(layout_series)):
+        errors.append(f"windows {[(w['folder'], len(w['tabs'])) for w in got]} match no layout since G")
+        return None
+    if FOLDER or WINDOWS > 1:
+        files_per_folder = {}
+        for p, _, _ in files:
+            d = os.path.dirname(p)
+            files_per_folder[d] = files_per_folder.get(d, 0) + 1
+        for w in got:
+            if not w.get("folder"):
+                errors.append("window restored without its folder")
+            elif not w.get("sidebar"):
+                errors.append(f"folder {w['folder']} restored without its sidebar")
+            elif w.get("folderFiles", -1) < files_per_folder.get(w["folder"], 0):
+                errors.append(f"folder {w['folder']} index has {w.get('folderFiles')} files, "
+                              f"expected >= {files_per_folder.get(w['folder'])}")
 
     lost_from = None
-    for i, t in enumerate(layout):
-        r = tabs.get(i)
+    for tid, t in meta.items():
+        r = tabs.get(tid)
         if r is None or "error" in r:
-            errors.append(f"tab {i}: {r and r.get('error') or 'missing report'}")
+            errors.append(f"tab {tid[:8]}: {r and r.get('error') or 'missing report'}")
             continue
         if r["kind"] != t["kind"] or (t["kind"] == "file" and r.get("path") != t["path"]):
-            errors.append(f"tab {i}: {r['kind']} {r.get('path')} != {t['kind']} {t.get('path')}")
+            errors.append(f"tab {tid[:8]}: {r['kind']} {r.get('path')} != {t['kind']} {t.get('path')}")
             continue
-        ok = [v for v in acceptable(timeline[i]) if same_state(v, r)]
+        ok = [v for v in acceptable(timeline[tid]) if same_state(v, r)]
         if not ok:
-            last = timeline[i][-1][1]
-            errors.append(f"tab {i}: restored h={r['h']} n={r['n']} sel={r['sel']} sc={r['sc']} matches no state "
+            last = timeline[tid][-1][1]
+            errors.append(f"tab {tid[:8]}: restored h={r['h']} n={r['n']} sel={r['sel']} sc={r['sc']} matches no state "
                           f"since G (kill-G={kill_t - g:.2f}s; last h={last['h']} n={last['n']} sel={last['sel']} sc={last['sc']})")
             continue
-        if r["h"] != initial[i]["h"] and not r["dirty"]:
-            errors.append(f"tab {i}: changed text restored as clean")
+        if r["h"] != initial[tid]["h"] and not r["dirty"]:
+            errors.append(f"tab {tid[:8]}: changed text restored as clean")
         if r["conflict"] or r["missing"]:
-            errors.append(f"tab {i}: conflict={r['conflict']} missing={r['missing']}")
-        if i == big and not (r["dirty"] and r.get("journal")):
-            errors.append(f"tab {i}: 1 GB buffer restored dirty={r['dirty']} journal={r.get('journal')}")
+            errors.append(f"tab {tid[:8]}: conflict={r['conflict']} missing={r['missing']}")
+        if tid == big and not (r["dirty"] and r.get("journal")):
+            errors.append(f"tab {tid[:8]}: 1 GB buffer restored dirty={r['dirty']} journal={r.get('journal')}")
         # First logged event of this tab after the restored state = first lost edit.
-        idx = max(k for k, (tt, v) in enumerate(timeline[i]) if tt <= kill_t and same_state(v, r))
-        if idx + 1 < len(timeline[i]):
-            t_lost = timeline[i][idx + 1][0]
+        idx = max(k for k, (tt, v) in enumerate(timeline[tid]) if tt <= kill_t and same_state(v, r))
+        if idx + 1 < len(timeline[tid]):
+            t_lost = timeline[tid][idx + 1][0]
             lost_from = t_lost if lost_from is None else min(lost_from, t_lost)
 
     for e in verify:
         if e["event"] != "saved":
             continue
-        i = e["i"]
+        tid = e["id"]
         if not e["ok"]:
-            errors.append(f"tab {i}: save failed: {e.get('error')}")
+            errors.append(f"tab {tid[:8]}: save failed: {e.get('error')}")
             continue
-        enc = by_path[layout[i]["path"]][0]
-        if i == big:
-            if sha256_file(layout[i]["path"]) != tabs[i].get("sha"):
-                errors.append(f"tab {i}: saved 1 GB file does not match the restored text")
+        path = meta[tid]["path"]
+        enc = by_path[path][0]
+        if tid == big:
+            if sha256_file(path) != tabs[tid].get("sha"):
+                errors.append(f"tab {tid[:8]}: saved 1 GB file does not match the restored text")
             continue
-        with open(layout[i]["path"], "rb") as f:
+        with open(path, "rb") as f:
             raw = f.read()
-        if fnv(raw.decode(enc).encode()) != tabs[i]["h"]:
-            errors.append(f"tab {i}: saved file does not match the restored text")
+        if fnv(raw.decode(enc).encode()) != tabs[tid]["h"]:
+            errors.append(f"tab {tid[:8]}: saved file does not match the restored text")
     if not any(e["event"] == "done" for e in verify):
         errors.append("verify did not finish")
     return None if lost_from is None else kill_t - lost_from
@@ -254,7 +282,7 @@ def run_once(seed, app, binary, fixtures, log):
     errors = []
     proc = subprocess.Popen([binary, "--hotexit-drive", "--session-name", "harness", "--session-reset",
                              "--seed", str(seed), "--files", str(FILES)] + EXTRA_ARGS + (["--large"] if LARGE else [])
-                            + (["--folder"] if FOLDER else []),
+                            + (["--folder"] if FOLDER else []) + (["--windows", str(WINDOWS)] if WINDOWS > 1 else []),
                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
     reader = Reader(proc.stdout)
     reader.start()
@@ -263,7 +291,9 @@ def run_once(seed, app, binary, fixtures, log):
     if launched is None:
         errors.append("drive: no launch")
     else:
-        folder = [os.path.realpath(os.path.join(fixtures, "hotexit"))] if FOLDER else []
+        root = os.path.realpath(os.path.join(fixtures, "hotexit"))
+        folder = ([os.path.join(root, f"w{w}") for w in range(WINDOWS)] if WINDOWS > 1
+                  else [root] if FOLDER else [])
         subprocess.run(["open", "-a", app] + folder + [p for p, _, _ in files], check=True)
         ready = reader.wait_for("ready", 30)
         if ready is None:
@@ -326,7 +356,12 @@ def main():
     ap.add_argument("--debounce-override", type=float)
     ap.add_argument("--large")
     ap.add_argument("--folder", action="store_true")
+    ap.add_argument("--windows", type=int, default=1)
     a = ap.parse_args()
+    if a.windows > 1:
+        global WINDOWS, FILES
+        WINDOWS = a.windows
+        FILES = 5 * WINDOWS
     if a.folder:
         global FOLDER
         FOLDER = True
@@ -358,7 +393,7 @@ def main():
         vals = [r[key] for r in all_results if r.get(key) is not None]
         if vals:
             big[key] = {"p50": pct(vals, 50), "max": max(vals)}
-    summary = {"runs": a.runs, "failures": failures, "large": bool(LARGE), **big,
+    summary = {"runs": a.runs, "failures": failures, "large": bool(LARGE), "windows": WINDOWS, **big,
                "lostSecondsMax": max(lost) if lost else 0, "lostSecondsMedian": statistics.median(lost) if lost else 0,
                "runsWithLoss": len(lost),
                "captureMainMs": {"p50": pct(main_ms, 50), "p99": pct(main_ms, 99), "max": max(main_ms) if main_ms else None},

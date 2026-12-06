@@ -7,7 +7,7 @@ import EditorCore
 /// quick-open ranking, external create/rename/delete latency, find in files.
 extension Bench {
     func measureFolder(_ url: URL) {
-        guard let wc = app.mainWindow else {
+        guard let wc = app.currentWindow else {
             Report.emit("folderFailed", ["folder": url.lastPathComponent])
             busy = false
             return next()

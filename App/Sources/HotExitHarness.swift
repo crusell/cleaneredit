@@ -6,10 +6,11 @@ import SessionCore
 /// Hot-exit harness (PLAN 8 Phase 2 exit criterion), driven by scripts/hotexit-harness.sh. JSON lines on stdout.
 ///
 /// `--hotexit-drive --seed N --files K`: the script opens K files by Apple Event (sandbox grants, as from Finder);
-/// the driver adds 6 Untitled tabs, then edits, moves the caret, scrolls and switches tabs at random through the
-/// editor's own commands, logging every tab's state (text hash, selection, scroll) after each step, until the
-/// script kills the process with SIGKILL.
-/// `--hotexit-verify`: a normal launch restores the session; the harness reports every tab's state, then saves
+/// the driver adds Untitled tabs, then edits, moves the caret, scrolls and switches tabs at random through the
+/// editor's own commands, logging the active tab's state (text hash, selection, scroll) after each step and the
+/// window layout after each change to it, until the script kills the process with SIGKILL. Tabs are identified
+/// by their session id, which a restore keeps.
+/// `--hotexit-verify`: a normal launch restores the session; the harness reports every window and tab, then saves
 /// every dirty file tab through its restored bookmark (no panel) and quits.
 /// `--large` (Phase 3): one of the files is a 1 GB clone of the log fixture (`big.log`). Before "ready" it is
 /// edited in the middle and the session is written, so every kill leaves a dirty 1 GB buffer; tab switches go to
@@ -17,18 +18,23 @@ import SessionCore
 /// spans (plus the added bytes) instead of a hash of 1 GB of text; verify also reports its SHA-256.
 /// `--folder` (Phase 5): the script also opens the files' directory as the window's folder (same Apple Event);
 /// "ready" waits for its bookmark, and verify reports the restored folder and its index once built.
+/// `--windows W` (Phase 8): the script opens W folders (and their files) in one Apple Event; the first folder
+/// goes to the current window and each further one to a new window (PLAN 3.13). The driver moves each file into
+/// the window of its folder, adds 2 Untitled tabs per window, and also switches windows and moves tabs between
+/// windows at random.
 @MainActor
 final class HotExitHarness {
     private unowned let app: AppDelegate
     private let expectedFiles = Int(LaunchMode.value(of: "--files") ?? "") ?? 14
-    private let untitledCount = 6
+    private let windowCount = Int(LaunchMode.value(of: "--windows") ?? "") ?? 1
     private var rng: SplitMix64
     /// One run in four types without pauses or tab switches, so the 10 s maximum delay is what bounds the loss.
     private let continuous: Bool
     private var ready = false
     private let large = CommandLine.arguments.contains("--large")
-    private let folder = CommandLine.arguments.contains("--folder")
-    private var bigIndex: Int? { app.mainWindow?.tabs.firstIndex { $0.url?.lastPathComponent == "big.log" } }
+    private let folder = CommandLine.arguments.contains("--folder") || CommandLine.arguments.contains("--windows")
+    private var windows: [MainWindowController] { app.windows.controllers }
+    private var bigIndex: Int? { app.currentWindow?.tabs.firstIndex { $0.url?.lastPathComponent == "big.log" } }
 
     init(app: AppDelegate) {
         self.app = app
@@ -54,25 +60,43 @@ final class HotExitHarness {
     // MARK: Drive
 
     func received(_ urls: [URL]) {
-        guard !ready, let wc = app.mainWindow, wc.tabs.filter({ $0.url != nil }).count >= expectedFiles else { return }
-        // The folder's bookmark is made in the background; the session must hold it before the kill window opens.
-        if folder, wc.folder?.bookmark == nil || wc.folder?.index.isBuilt != true {
+        let files = windows.reduce(0) { $0 + $1.tabs.filter { $0.url != nil }.count }
+        guard !ready, windows.count >= windowCount, files >= expectedFiles else { return }
+        // The folders' bookmarks are made in the background; the session must hold them before the kill window opens.
+        if folder, windows.contains(where: { $0.folder?.bookmark == nil || $0.folder?.index.isBuilt != true }) {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) { [weak self] in self?.received(urls) }
             return
         }
         ready = true
-        for k in 0..<untitledCount {
-            wc.add(Tab(document: Document()), activate: false, at: min(wc.tabs.count, k * 3 + 1))
+        if windowCount > 1 {
+            // Each file goes to the window of its folder (a move between windows, PLAN 3.13).
+            for wc in windows {
+                for tab in wc.tabs {
+                    guard let url = tab.url, let target = windows.first(where: { w in
+                        w.folder.map { url.resolvingSymlinksInPath().path.hasPrefix(FolderController.realPath($0.url) + "/") } ?? false
+                    }), target !== wc else { continue }
+                    app.windows.move(tab, to: target)
+                }
+            }
+            for wc in windows {
+                for k in 0..<2 { wc.add(Tab(document: Document()), activate: false, at: min(wc.tabs.count, k * 2 + 1)) }
+            }
+        } else if let wc = windows.first {
+            for k in 0..<6 { wc.add(Tab(document: Document()), activate: false, at: min(wc.tabs.count, k * 3 + 1)) }
         }
-        // The 20-tab layout is on disk before editing starts, so every kill can expect all of it.
+        // The whole layout is on disk before editing starts, so every kill can expect all of it.
         app.session?.flush(wait: true)
-        let layout: [[String: Any]] = wc.tabs.map { t in
-            t.url.map { ["kind": "file", "path": $0.resolvingSymlinksInPath().path] } ?? ["kind": "untitled"]
+        var meta: [String: Any] = [:]
+        for wc in windows {
+            for t in wc.tabs {
+                var m: [String: String] = ["kind": "untitled"]
+                if let url = t.url { m = ["kind": "file", "path": url.resolvingSymlinksInPath().path] }
+                meta[t.id] = m
+            }
         }
-        Report.emit("ready", ["tabs": layout, "active": wc.activeIndex ?? -1, "t": Date().timeIntervalSince1970,
-                              "folder": wc.folder.map { FolderController.realPath($0.url) } ?? NSNull()])
+        Report.emit("ready", ["tabs": meta, "windows": layout(), "t": Date().timeIntervalSince1970])
         logState()
-        if large, let big = bigIndex {
+        if large, let big = bigIndex, let wc = app.currentWindow {
             // Dirty the 1 GB buffer and get it on disk before the kill window opens.
             wc.activate(big)
             if let doc = wc.activeDocument {
@@ -87,6 +111,22 @@ final class HotExitHarness {
         schedule(after: 0.05)
     }
 
+    /// Windows front to back: folder, tab ids in order, active tab id.
+    private func layout() -> [[String: Any]] {
+        windows.map { wc in
+            ["folder": Self.json(wc.folder.map { FolderController.realPath($0.url) }), "tabs": wc.tabs.map(\.id),
+             "active": Self.json(wc.activeTab?.id)]
+        }
+    }
+
+    /// A JSON string or null.
+    private static func json(_ s: String?) -> Any { s.map { $0 as Any } ?? NSNull() }
+
+    /// The layout changed in a way the session captures at once (tab switch, tab moved to another window).
+    private func logLayout() {
+        Report.emit("L", ["windows": layout(), "t": Date().timeIntervalSince1970])
+    }
+
     private func schedule(after seconds: Double) {
         DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { [weak self] in self?.step() }
     }
@@ -94,7 +134,12 @@ final class HotExitHarness {
     private func random(_ n: Int) -> Int { Int(rng.next() % UInt64(n)) }
 
     private func step() {
-        guard let wc = app.mainWindow, let doc = wc.activeDocument else { return }
+        guard var wc = app.currentWindow else { return }
+        if wc.activeDocument == nil, let other = windows.first(where: { $0.activeDocument != nil }) {
+            app.windows.focus(other)
+            wc = other
+        }
+        guard let doc = wc.activeDocument else { return }
         let view = wc.editorView
         let r = random(100)
         if !continuous && r < 4 {
@@ -102,7 +147,21 @@ final class HotExitHarness {
             return
         }
         if !continuous && r < 16 {
-            wc.activate(large && random(2) == 0 ? (bigIndex ?? 0) : random(wc.tabs.count))
+            if windowCount > 1 && r < 10 {
+                if r < 7 {
+                    // Another window comes forward (only the debounce captures the order; not checked).
+                    app.windows.focus(windows[random(windows.count)])
+                } else if wc.tabs.count > 1, let tab = wc.activeTab {
+                    // The active tab moves to another window (captured at once, like a tab switch).
+                    let others = windows.filter { $0 !== wc }
+                    let target = others[random(others.count)]
+                    app.windows.move(tab, to: target, at: random(target.tabs.count + 1))
+                    logLayout()
+                }
+            } else {
+                wc.activate(large && random(2) == 0 ? (bigIndex ?? 0) : random(wc.tabs.count))
+                logLayout()
+            }
         } else if large && r < 19 && doc.tree.byteCount >= ByteSource.smallFileLimit {
             let paste = String(repeating: "pasted line of 32 bytes ....\n", count: 2048)    // 64 KB
             view.insertText(paste, replacementRange: NSRange(location: NSNotFound, length: 0))
@@ -132,11 +191,11 @@ final class HotExitHarness {
         schedule(after: Double(10 + random(110)) / 1000)
     }
 
-    /// State of the active tab (the only one a step changes) and which tab is active.
+    /// State of the current window's active tab (the only one a step changes), by tab id.
     private func logState() {
-        guard let wc = app.mainWindow, let i = wc.activeIndex, let doc = wc.activeDocument else { return }
+        guard let wc = app.currentWindow, let tab = wc.activeTab, let doc = wc.activeDocument else { return }
         var fields = Self.state(doc, wc.editorView.viewState)
-        fields["i"] = i
+        fields["id"] = tab.id
         fields["t"] = Date().timeIntervalSince1970
         Report.emit("s", fields)
     }
@@ -174,59 +233,59 @@ final class HotExitHarness {
     // MARK: Verify
 
     private func verify(waited: Int = 0) {
-        guard let wc = app.mainWindow else {
-            Report.emit("restored", ["count": 0])
-            NSApp.terminate(nil)
-            return
-        }
-        // A restored folder: report it once its index is built (at most 10 s).
-        if let f = wc.folder, !f.index.isBuilt, waited < 500 {
+        // Restored folders: reported once their indexes are built (at most 10 s).
+        if windows.contains(where: { $0.folder.map { !$0.index.isBuilt } ?? false }), waited < 500 {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) { [weak self] in self?.verify(waited: waited + 1) }
             return
         }
-        Report.emit("restored", ["count": wc.tabs.count, "active": wc.activeIndex ?? -1,
+        Report.emit("restored", ["count": windows.reduce(0) { $0 + $1.tabs.count },
                                  "orphans": app.session?.store.orphans().count ?? -1,
-                                 "folder": wc.folder.map { FolderController.realPath($0.url) } ?? NSNull(),
-                                 "folderFiles": wc.folder.map { $0.index.snapshot.count } ?? -1,
-                                 "sidebar": wc.isSidebarVisible])
-        var i = 0
-        while i < wc.tabs.count {
-            let tab = wc.tabs[i]
-            let before = wc.tabs.count
-            let t0 = Perf.now()
-            wc.activate(i)
-            let activateMs = Perf.ms(Perf.now() - t0)
-            guard wc.tabs.count == before, let doc = tab.document else {
-                Report.emit("tab", ["i": i, "error": "failed to load"])
+                                 "windows": windows.map { wc -> [String: Any] in
+                                     ["folder": Self.json(wc.folder.map { FolderController.realPath($0.url) }),
+                                      "folderFiles": wc.folder.map { $0.index.snapshot.count } ?? -1,
+                                      "sidebar": wc.isSidebarVisible, "tabs": wc.tabs.map(\.id),
+                                      "active": Self.json(wc.activeTab?.id)]
+                                 }])
+        for wc in windows {
+            var i = 0
+            while i < wc.tabs.count {
+                let tab = wc.tabs[i]
+                let before = wc.tabs.count
+                let t0 = Perf.now()
+                wc.activate(i)
+                let activateMs = Perf.ms(Perf.now() - t0)
+                guard wc.tabs.count == before, let doc = tab.document else {
+                    Report.emit("tab", ["id": tab.id, "error": "failed to load"])
+                    if wc.tabs.count == before { i += 1 }
+                    continue
+                }
+                var fields = Self.state(doc, wc.editorView.viewState)
+                fields["id"] = tab.id
+                fields["kind"] = doc.url == nil ? "untitled" : "file"
+                if let url = doc.url { fields["path"] = url.resolvingSymlinksInPath().path }
+                fields["dirty"] = doc.isDirty
+                fields["conflict"] = doc.hasExternalConflict
+                fields["missing"] = doc.isMissingOnDisk
+                fields["encoding"] = doc.encoding.displayName
+                if doc.tree.byteCount >= ByteSource.smallFileLimit {
+                    fields["journal"] = doc.restoredFromJournal
+                    fields["activateMs"] = activateMs
+                    fields["loadMs"] = tab.loadMs ?? -1
+                    fields["sha"] = Self.sha256(doc.tree)
+                }
+                Report.emit("tab", fields)
                 i += 1
-                continue
             }
-            var fields = Self.state(doc, wc.editorView.viewState)
-            fields["i"] = i
-            fields["kind"] = doc.url == nil ? "untitled" : "file"
-            if let url = doc.url { fields["path"] = url.resolvingSymlinksInPath().path }
-            fields["dirty"] = doc.isDirty
-            fields["conflict"] = doc.hasExternalConflict
-            fields["missing"] = doc.isMissingOnDisk
-            fields["encoding"] = doc.encoding.displayName
-            if doc.tree.byteCount >= ByteSource.smallFileLimit {
-                fields["journal"] = doc.restoredFromJournal
-                fields["activateMs"] = activateMs
-                fields["loadMs"] = tab.loadMs ?? -1
-                fields["sha"] = Self.sha256(doc.tree)
-            }
-            Report.emit("tab", fields)
-            i += 1
         }
         // Restored dirty files must save in place through their bookmark, without a panel.
-        for (i, tab) in wc.tabs.enumerated() {
+        for tab in windows.flatMap(\.tabs) {
             guard let doc = tab.document, doc.url != nil, doc.isDirty else { continue }
             do {
                 let t0 = Perf.now()
                 try doc.save()
-                Report.emit("saved", ["i": i, "ok": true, "ms": Perf.ms(Perf.now() - t0), "bytes": doc.tree.byteCount])
+                Report.emit("saved", ["id": tab.id, "ok": true, "ms": Perf.ms(Perf.now() - t0), "bytes": doc.tree.byteCount])
             } catch {
-                Report.emit("saved", ["i": i, "ok": false, "error": "\(error.localizedDescription) \(String(describing: error))"])
+                Report.emit("saved", ["id": tab.id, "ok": false, "error": "\(error.localizedDescription) \(String(describing: error))"])
             }
         }
         Report.emit("done", [:])

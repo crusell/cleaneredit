@@ -66,7 +66,7 @@ final class LargeFileTests: XCTestCase {
         windows.append(wc)
         sessions.append(session)
         wc.session = session
-        session.window = wc
+        attach(session, [wc])
         wc.editorView.frame = NSRect(x: 0, y: 0, width: 600, height: 400)
         return (session, wc)
     }
@@ -89,7 +89,7 @@ final class LargeFileTests: XCTestCase {
         let (session, wc) = try makeSession()
         let loaded = try XCTUnwrap(session.load())
         for r in loaded.manifest.tabs { wc.add(Tab(record: r, store: session.store), activate: false) }
-        wc.activate(loaded.manifest.activeTab ?? 0)
+        wc.activate(loaded.manifest.windows.first?.activeTab ?? 0)
         return (session, wc)
     }
 
