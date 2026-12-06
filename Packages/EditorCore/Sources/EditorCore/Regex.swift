@@ -88,7 +88,7 @@ public final class PCRE2Regex: @unchecked Sendable {
         var afterEmpty = false
         while pos <= subject.count {
             // After an empty match, first look for a non-empty match at the same position (as pcre2demo does).
-            let options = afterEmpty ? UInt32(PCRE2_NOTEMPTY_ATSTART) | PCRE2_ANCHORED : 0
+            let options = afterEmpty ? PCRE2Matcher.notEmptyAtStartAnchored : 0
             if case .match(let r) = try m.match(subject, from: pos, options: options) {
                 n += 1
                 pos = r.upperBound

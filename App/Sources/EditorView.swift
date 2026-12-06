@@ -212,12 +212,14 @@ final class EditorView: NSView {
 
     var scale: CGFloat { window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2 }
     private static var scrollerWidth: CGFloat { NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy) }
-    var textWidth: CGFloat { bounds.width - Self.textInset - Self.scrollerWidth - minimapWidth }
+    /// Right edge of the text area (left of the minimap and scroller).
+    var textRight: CGFloat { bounds.width - Self.scrollerWidth - minimapWidth }
+    var textWidth: CGFloat { textRight - Self.textInset }
     /// Minimap strip width; zero when off or when the view is too narrow for it.
     var minimapWidth: CGFloat { showMinimap && bounds.width > 400 ? Minimap.width : 0 }
     /// Minimap rectangle in view coordinates.
     var minimapRect: NSRect {
-        NSRect(x: bounds.width - Self.scrollerWidth - minimapWidth, y: 0, width: minimapWidth, height: bounds.height)
+        NSRect(x: textRight, y: 0, width: minimapWidth, height: bounds.height)
     }
 
     // MARK: Geometry
@@ -364,13 +366,13 @@ final class EditorView: NSView {
         // Selections and current-line highlights of every cursor on screen (sorted, so a binary search finds them).
         let sels = buffer.selections
         var litRow = -1
-        let textRight = Float((bounds.width - minimapWidth - Self.scrollerWidth) * sc)
-        for i in sels.indices(touching: visibleByteRange) {
+        let onScreen = sels.indices(touching: visibleByteRange)
+        for i in onScreen {
             let sel = sels.all[i]
             if sel.isEmpty {
                 if let k = rowIndex(containing: sel.head), k != litRow {
                     litRow = k
-                    quads.append(.solid(0, Float(rows[k].y * sc), textRight, Float(rowH * sc), theme.currentLine))
+                    quads.append(.solid(0, Float(rows[k].y * sc), Float(textRight * sc), Float(rowH * sc), theme.currentLine))
                 }
             } else {
                 appendRangeQuads(sel.range, color: theme.selection, underline: false, into: &quads)
@@ -380,11 +382,11 @@ final class EditorView: NSView {
         if let find = findHighlight { appendMatchQuads(find, color: theme.match, into: &quads) }
         // Secondary carets are drawn here; the primary caret is the blinking layer (updateCaret).
         if sels.count > 1 {
-            for i in sels.indices(touching: visibleByteRange) where i != sels.primary {
+            for i in onScreen where i != sels.primary {
                 let h = sels.all[i].head
                 guard let k = rowIndex(containing: h) else { continue }
                 let x = Self.textInset + docX(rows[k], h) - scrollX
-                guard x >= Self.textInset - 1, x <= bounds.width - minimapWidth - Self.scrollerWidth else { continue }
+                guard x >= Self.textInset - 1, x <= textRight else { continue }
                 quads.append(.solid(Float((x * sc).rounded()), Float(rows[k].y * sc), 2, Float(rowH * sc), theme.caretQuad))
             }
         }
@@ -474,7 +476,7 @@ final class EditorView: NSView {
             return
         }
         let x = Self.textInset + docX(r, sel.head) - scrollX
-        caretLayer.isHidden = x < Self.textInset - 1 || x > bounds.width - minimapWidth - Self.scrollerWidth
+        caretLayer.isHidden = x < Self.textInset - 1 || x > textRight
         caretLayer.backgroundColor = theme.caret
         // Two device pixels wide, pixel aligned.
         caretLayer.frame = CGRect(x: (x * scale).rounded() / scale, y: r.y, width: 2 / scale, height: style.rowHeight)

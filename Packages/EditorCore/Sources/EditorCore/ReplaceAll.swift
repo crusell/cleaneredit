@@ -54,11 +54,11 @@ extension TextSearch {
         let ctx = Context(self)
         var tooMany = false
         let ok = try await Self.parallel(chunks: starts.count, workers: workers, { i in
-            let hi = i + 1 < starts.count ? starts[i + 1] : tree.byteCount
+            let hi = Self.chunkEnd(starts, i, tree)
             return try self.collectChunk(tree, from: starts[i], to: hi, template, limit: maxEdits, ctx: Context(self))
         }, ordered: { i, r in
             var r = r
-            let hi = i + 1 < starts.count ? starts[i + 1] : tree.byteCount
+            let hi = Self.chunkEnd(starts, i, tree)
             if prevEnd > starts[i] {
                 guard let fixed = try self.collectChunk(tree, from: min(prevEnd, hi), to: hi, template, limit: maxEdits,
                                                         ctx: ctx) else { return false }
@@ -78,12 +78,10 @@ extension TextSearch {
     private func collectChunk(_ tree: PieceTree, from: Int, to: Int, _ template: ReplacementTemplate, limit: Int,
                               ctx: Context) throws(PCRE2Regex.Error) -> Collected? {
         var c = Collected(lastEnd: from)
-        let upper = to == tree.byteCount ? to + 1 : to
+        let upper = Self.startsBound(to, tree)
         let finished = try scan(tree, starts: from..<upper, context: ctx, isCancelled: { Task.isCancelled }) { r, subject, winStart in
             let a = c.plan.arena.count
-            if let k = template.constant { c.plan.arena.append(contentsOf: k) } else {
-                template.expand(into: &c.plan.arena, subject: subject, matcher: ctx.matcher)
-            }
+            template.expand(into: &c.plan.arena, subject: subject, matcher: ctx.matcher)
             c.plan.ranges.append(r)
             c.plan.slices.append(a..<c.plan.arena.count)
             c.lastEnd = r.upperBound
@@ -112,12 +110,10 @@ extension TextSearch {
         func copy(_ r: Range<Int>) {
             tree.forEachChunk(in: r) { out.append(contentsOf: $0); return true }
         }
-        let upper = to == tree.byteCount ? to + 1 : to
+        let upper = Self.startsBound(to, tree)
         let finished = try scan(tree, starts: from..<upper, context: ctx, isCancelled: { Task.isCancelled }) { r, subject, _ in
             if r.lowerBound > copied { copy(copied..<r.lowerBound) }
-            if let k = template.constant { out.append(contentsOf: k) } else {
-                template.expand(into: &out, subject: subject, matcher: ctx.matcher)
-            }
+            template.expand(into: &out, subject: subject, matcher: ctx.matcher)
             copied = r.upperBound
             n += 1
             return true
@@ -140,11 +136,11 @@ extension TextSearch {
         let ok: Bool
         do {
             ok = try await Self.parallel(chunks: starts.count, workers: workers, maxAhead: 2 * workers, { i in
-                let hi = i + 1 < starts.count ? starts[i + 1] : tree.byteCount
+                let hi = Self.chunkEnd(starts, i, tree)
                 return try self.transformChunk(tree, from: starts[i], to: hi, template, ctx: Context(self))
             }, ordered: { i, r in
                 var r = r
-                let hi = i + 1 < starts.count ? starts[i + 1] : tree.byteCount
+                let hi = Self.chunkEnd(starts, i, tree)
                 if prevEnd > starts[i] {
                     if prevEnd >= hi { return true }          // swallowed whole by the previous chunk's last match
                     guard let fixed = try self.transformChunk(tree, from: prevEnd, to: hi, template, ctx: ctx) else { return false }
@@ -238,9 +234,8 @@ extension TextSearch {
         var out: [UInt8]?
         try scan(tree, starts: range.lowerBound..<(range.lowerBound + 1), context: ctx) { r, subject, _ in
             guard r == range else { return false }
-            var bytes: [UInt8] = []
-            if let k = template.constant { bytes = k } else { template.expand(into: &bytes, subject: subject, matcher: ctx.matcher) }
-            out = bytes
+            out = []
+            template.expand(into: &out!, subject: subject, matcher: ctx.matcher)
             return false
         }
         return out

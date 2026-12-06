@@ -41,13 +41,13 @@ final class Minimap {
     func columns(_ view: EditorView) -> Int { max(1, Int(Self.width * view.scale / Self.columnPixels)) - 4 }
 
     /// Places the strip for the current viewport: proportional scrolling between the first and last line.
-    private func place(_ view: EditorView) -> (first: Int, firstStart: Int, top: Int, total: Int)? {
+    private func place(_ view: EditorView) -> (first: Int, firstStart: Int, top: Int) {
         let tree = view.tree
         let cap = capacity(view)
         let viewRows = max(1, Int(view.bounds.height / view.style.rowHeight))
         guard tree.newlinesKnown else {
             // Before the line index: the strip starts at the viewport.
-            return (0, view.anchor, 0, 0)
+            return (0, view.anchor, 0)
         }
         let total = tree.newlineCount + 1
         let top = tree.newlines(before: view.anchor)
@@ -56,11 +56,11 @@ final class Minimap {
             let frac = Double(top) / Double(max(1, total - viewRows))
             first = max(0, min(total - cap, top - Int(frac * Double(max(0, cap - viewRows)))))
         }
-        return (first, tree.lineStart(first), top, total)
+        return (first, tree.lineStart(first), top)
     }
 
     func appendQuads(_ view: EditorView, theme: EditorView.Theme, into quads: inout [Quad]) {
-        guard let p = place(view) else { return }
+        let p = place(view)
         let buffer = view.buffer
         if cachedVersion != buffer.version || cachedBuffer !== buffer || markSearch !== view.findHighlight {
             lines = []

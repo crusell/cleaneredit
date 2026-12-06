@@ -79,21 +79,27 @@ extension EditorView {
         selectionChanged()
     }
 
+    /// The primary selection, or the word at the caret when it is empty. Beeps and returns nil when there is no
+    /// word or the selection is too long to search for.
+    private func occurrenceRange() -> Range<Int>? {
+        let sel = buffer.selection
+        let r = sel.isEmpty ? buffer.wordRange(at: sel.head) : sel.range
+        guard !r.isEmpty, r.count <= 4096 else { NSSound.beep(); return nil }
+        return r
+    }
+
     /// The primary selection's text, after selecting the word at the caret if it is empty. Nil when it only
     /// selected the word (that is the first step of Cmd-D).
     private func occurrenceNeedle() -> [UInt8]? {
-        let sel = buffer.selection
-        if sel.isEmpty {
-            let r = buffer.wordRange(at: sel.head)
-            guard !r.isEmpty else { NSSound.beep(); return nil }
+        guard let r = occurrenceRange() else { return nil }
+        if buffer.selection.isEmpty {
             var all = buffer.selections.all
             all[buffer.selections.primary] = Selection(anchor: r.lowerBound, head: r.upperBound)
             buffer.setSelections(all, primary: buffer.selections.primary)
             selectionChanged()
             return nil
         }
-        guard sel.range.count <= 4096 else { NSSound.beep(); return nil }
-        return tree.copyBytes(sel.range)
+        return tree.copyBytes(r)
     }
 
     /// Cmd-D: selects the word at the caret, then adds the next occurrence of the selected text as a new cursor.
@@ -126,18 +132,10 @@ extension EditorView {
 
     /// Ctrl-Cmd-G: a selection on every occurrence of the selected text (or the word at the caret).
     @objc func selectAllOccurrences(_ sender: Any?) {
-        let sel = buffer.selection
-        let needle: [UInt8]
-        if sel.isEmpty {
-            let r = buffer.wordRange(at: sel.head)
-            guard !r.isEmpty else { return NSSound.beep() }
-            needle = tree.copyBytes(r)
-        } else {
-            guard sel.range.count <= 4096 else { return NSSound.beep() }
-            needle = tree.copyBytes(sel.range)
+        guard let r = occurrenceRange() else { return }
+        guard let search = try? TextSearch(SearchQuery(String(decoding: tree.copyBytes(r), as: UTF8.self))) else {
+            return NSSound.beep()
         }
-        let search = try? TextSearch(SearchQuery(String(decoding: needle, as: UTF8.self)))
-        guard let search else { return NSSound.beep() }
         selectMatches(of: search)
     }
 

@@ -112,7 +112,7 @@ public final class TextSearch: @unchecked Sendable {
             }
             return !stopped
         case .regex(let re):
-            return try scanRegex(tree, r, starts.upperBound > docEnd || starts.upperBound == docEnd, re, ctx.matcher!,
+            return try scanRegex(tree, r, starts.upperBound >= docEnd, re, ctx.matcher!,
                                  &ctx.scratch, overlap ?? self.overlap, isCancelled, body)
         }
     }
@@ -318,6 +318,15 @@ public final class TextSearch: @unchecked Sendable {
         return out
     }
 
+    /// End of chunk `i` (the next chunk's start, or the document end).
+    static func chunkEnd(_ starts: [Int], _ i: Int, _ tree: PieceTree) -> Int {
+        i + 1 < starts.count ? starts[i + 1] : tree.byteCount
+    }
+
+    /// Exclusive bound on match starts for a chunk ending at `to`: past the document end for the last chunk, so an
+    /// empty match there counts.
+    static func startsBound(_ to: Int, _ tree: PieceTree) -> Int { to == tree.byteCount ? to + 1 : to }
+
     struct ChunkResult: Sendable {
         var count = 0
         /// End of the chunk's last match (where the next chunk's matches may start), and the chunk's start.
@@ -329,7 +338,7 @@ public final class TextSearch: @unchecked Sendable {
     func chunk(_ tree: PieceTree, from: Int, to: Int, keep: Bool, keepLimit: Int, ctx: Context,
                isCancelled: () -> Bool) throws(PCRE2Regex.Error) -> ChunkResult? {
         var res = ChunkResult(lastEnd: from, matches: keep ? [] : nil)
-        let upper = to == tree.byteCount ? to + 1 : to
+        let upper = Self.startsBound(to, tree)
         let finished = try scan(tree, starts: from..<upper, context: ctx, isCancelled: isCancelled) { r, _, _ in
             res.count += 1
             res.lastEnd = r.upperBound
@@ -393,7 +402,7 @@ public final class TextSearch: @unchecked Sendable {
         let ctx = Context(self)
         do {
             let ok = try await Self.parallel(chunks: starts.count, first: first, workers: workers, { i in
-                let lo = starts[i], hi = i + 1 < starts.count ? starts[i + 1] : tree.byteCount
+                let lo = starts[i], hi = Self.chunkEnd(starts, i, tree)
                 return try self.chunk(tree, from: lo, to: hi, keep: false, keepLimit: 0, ctx: Context(self),
                                       isCancelled: { Task.isCancelled })
             }, unordered: { _, r in
@@ -401,7 +410,7 @@ public final class TextSearch: @unchecked Sendable {
                 progress(running)
             }, ordered: { i, r in
                 var r = r
-                let lo = starts[i], hi = i + 1 < starts.count ? starts[i + 1] : tree.byteCount
+                let lo = starts[i], hi = Self.chunkEnd(starts, i, tree)
                 if prevEnd > lo {                // the previous chunk's last match ran into this one
                     guard let fixed = try self.chunk(tree, from: min(prevEnd, hi), to: hi, keep: false, keepLimit: 0, ctx: ctx,
                                                      isCancelled: { Task.isCancelled }) else { return false }
@@ -428,12 +437,12 @@ public final class TextSearch: @unchecked Sendable {
         let ctx = Context(self)
         do {
             let ok = try await Self.parallel(chunks: starts.count, workers: workers, { i in
-                let lo = starts[i], hi = i + 1 < starts.count ? starts[i + 1] : tree.byteCount
+                let lo = starts[i], hi = Self.chunkEnd(starts, i, tree)
                 return try self.chunk(tree, from: lo, to: hi, keep: true, keepLimit: limit, ctx: Context(self),
                                       isCancelled: { Task.isCancelled })
             }, ordered: { i, r in
                 var r = r
-                let lo = starts[i], hi = i + 1 < starts.count ? starts[i + 1] : tree.byteCount
+                let lo = starts[i], hi = Self.chunkEnd(starts, i, tree)
                 if prevEnd > lo {
                     guard let fixed = try self.chunk(tree, from: min(prevEnd, hi), to: hi, keep: true, keepLimit: limit, ctx: ctx,
                                                      isCancelled: { Task.isCancelled }) else { return false }

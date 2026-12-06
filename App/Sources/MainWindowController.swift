@@ -558,8 +558,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             if !r.isEmpty, r.count < 1000 {
                 let bytes = doc.tree.copyBytes(r)
                 if !bytes.contains(10) {
-                    let text = String(decoding: bytes, as: UTF8.self)
-                    findBar.field.stringValue = findBar.isRegex ? Self.escapeRegex(text) : text
+                    setFindText(String(decoding: bytes, as: UTF8.self))
                 }
             }
         }
@@ -588,9 +587,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
 
     @objc func useSelectionForFind(_ sender: Any?) {
         guard let doc = activeDocument, !doc.buffer.selection.isEmpty, doc.buffer.selection.range.count <= 4096 else { return }
-        let text = String(decoding: doc.tree.copyBytes(doc.buffer.selection.range), as: UTF8.self)
-        findBar.field.stringValue = findBar.isRegex ? Self.escapeRegex(text) : text
+        setFindText(String(decoding: doc.tree.copyBytes(doc.buffer.selection.range), as: UTF8.self))
         if isFindBarVisible { updateSearch() }
+    }
+
+    /// Puts selected text in the find field, escaped when the search is a regex.
+    private func setFindText(_ text: String) {
+        findBar.field.stringValue = findBar.isRegex ? Self.escapeRegex(text) : text
     }
 
     static func escapeRegex(_ s: String) -> String {
