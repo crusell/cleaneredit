@@ -56,8 +56,9 @@ Branch `phase-7-markdown`. PLAN section 8, Phase 7 (with 6 Markdown, 3.11 previe
     - Blocked by a content rule list (block everything, then allow `ce-file:`, `data:` and `about:`). The list is
       compiled once and looked up by identifier after that. The page is not rendered until the list is attached.
     - A Content-Security-Policy `<meta>` blocks the same loads as a second layer.
-    - Navigation is limited to the page's own load. Clicked http/https/mailto links open in the default app;
-      every other navigation is refused.
+    - Navigation is limited to the page's own load and in-page fragment links (footnotes). Clicked
+      http/https/mailto links open in the default app; every other navigation is refused, including a raw-HTML
+      `<meta http-equiv="refresh">`.
     - Non-persistent website data store.
   - **Images:** a `ce-file:` URL scheme handler serves files only from inside the window's open folder. Paths are
     resolved, `..` and symbolic links included, and must stay under the folder's real path. Files are read off
@@ -75,14 +76,15 @@ Branch `phase-7-markdown`. PLAN section 8, Phase 7 (with 6 Markdown, 3.11 previe
       `extensions.txt` (30), `regression.txt` (26).
     - Source lines, footnote grouping, tag filter and task lists, invalid UTF-8.
     - Diffs, including 300 random edits where the diff applied to the old blocks equals the new blocks.
-  - **EditorCore** (`MarkdownEditingTests`, `MarkdownLinePrefixTests`, 16): every aid above, undo as one step,
-    CRLF, a 100k-item list.
-  - **App** (`MarkdownTests`, 15):
+  - **EditorCore** (`MarkdownEditingTests`, `MarkdownLinePrefixTests`, 17): every aid above, undo as one step,
+    CRLF, a 100k-item list, overlapping wrap markers across selections refused.
+  - **App** (`MarkdownTests`, 17):
     - Return, Tab and Shift-Tab, format commands and their menu validation, paste URL.
     - Preview: render and block patch (a marked unchanged block keeps its DOM node, line tags shift), 100 ms
       debounce, page JavaScript off (`onerror` handler, `<script>`), images only from the open folder (`..` and
       absolute paths outside are refused), no images without a folder, size limit and non-Markdown messages, lazy
-      creation and release of the `WKWebView`, scroll sync both ways.
+      creation and release of the `WKWebView`, scroll sync both ways, raw HTML cannot navigate the page, footnote
+      links scroll the page.
   - **Remote load test:** the sandbox does not allow the test host to listen on a socket, so `scripts/test.sh`
     starts a loopback HTTP probe (`scripts/tools/fetch_probe.py`). The tests read its request count over HTTP.
     - A page with a Markdown image, a raw `<img>`, a CSS `background:url()` and a `<link rel=stylesheet>`, all
@@ -98,10 +100,10 @@ Branch `phase-7-markdown`. PLAN section 8, Phase 7 (with 6 Markdown, 3.11 previe
 | PLAN Phase 7 item | Status |
 |---|---|
 | cmark-gfm spec tests pass through our pipeline | **PASS.** 670 + 30 + 26 examples, exact match (`MarkdownSpecTests`). |
-| Cold-start budget unchanged with preview off | **Unchanged** against `main`: median 282 vs 278 ms (A/B below). The budget itself (< 120 ms) was already missed before this phase; see Phases 1 and 3. |
-| Typing in a 1 MB Markdown file with preview on within the keystroke budget | **PASS.** p99 3.55 ms, max 3.82 ms (budget < 8 ms). |
+| Cold-start budget unchanged with preview off | **Unchanged** against `main`: median 282 vs 278 ms; gate re-run 276.8 vs 274.9 ms (A/B below). The budget itself (< 120 ms) was already missed before this phase; see Phases 1 and 3. |
+| Typing in a 1 MB Markdown file with preview on within the keystroke budget | **PASS.** p99 3.55 ms, max 3.82 ms; gate re-run p99 3.71, max 3.97 ms (budget < 8 ms). |
 | A remote image in a document is not fetched | **PASS.** 0 requests at the loopback probe, which does see them when blocking is off. |
-| Build and tests | PASS: `scripts/build.sh`; `scripts/test.sh` (EditorCore 134 Swift Testing + 9 XCTest, MarkdownCore 10, SessionCore 19, app 92 with 0 skipped). |
+| Build and tests | PASS: `scripts/build.sh`; `scripts/test.sh` (EditorCore 135 Swift Testing + 9 XCTest, MarkdownCore 10, SessionCore 19, app 94 with 0 skipped), from a clean `build/` and `.build/`. |
 
 ## Measurements vs budgets
 
@@ -134,6 +136,24 @@ timed to GPU completion, as in earlier phases. `scripts/measure-markdown.sh buil
 - App footprint numbers are cumulative over the bench: the 1 MB file is open with its syntax tree (about 70 MB
   malloc, Phase 6).
 
+### Gate re-run (commit bee4bf9, after the code-review fixes)
+
+`scripts/measure-markdown.sh build/gate-measure-markdown.jsonl`, same machine and fixture, screen locked:
+
+| Metric | Budget | Measured |
+|---|---|---|
+| Keystroke to frame, preview on, p99 (max), 200 keys | < 8 ms | 3.71 (3.97) ms |
+| … every 30 ms / every 150 ms, p99 | < 8 ms | 3.74 / 1.04 ms |
+| Return in a list item to frame, p99 (max) | < 8 ms | 2.14 (4.69) ms |
+| Render of 1 MB, background, mean / p99 | — | 47.2 / 54.2 ms |
+| Main-thread hand-off, p99 | — | 0.50 ms |
+| Longest main-thread stall during typing | — | 9.5 ms |
+| Preview open to first rendered page | — | 678 ms |
+| Keystroke to frame, preview off, p99 (plain / paced with reparses) | < 8 ms | 3.11 / 4.04 ms |
+| App footprint: preview off / on / after closing | — | 153.6 / 158.5 / 117.4 MB |
+| WebKit processes while open | — | WebContent 287 MB, GPU 12 MB, Networking 4.8 MB; after closing only GPU stayed |
+| App bundle | < 20 MB | 14,612 KB (binary 11,796 KB) |
+
 ### Cold start A/B (preview off)
 
 `main` (a6e74d4) and this branch, both Release, launched 10 times each, alternating, with an empty session
@@ -143,6 +163,8 @@ timed to GPU completion, as in earlier phases. `scripts/measure-markdown.sh buil
 |---|---|---|---|---|
 | main | 278.2 ms | 270.2 ms | 677.6 ms | 37.8 MB |
 | phase-7 | 282.1 ms | 268.2 ms | 400.9 ms | 37.7 MB |
+| main, gate re-run | 274.9 ms | 263.9 ms | 720.8 ms | 37.7 MB |
+| phase-7 (bee4bf9), gate re-run | 276.8 ms | 258.6 ms | 292.5 ms | 37.7 MB |
 
 - The difference is within run-to-run noise. Nothing in the preview runs at launch, and WebKit was already loaded
   at launch (Sparkle.framework links it).
