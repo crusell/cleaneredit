@@ -1,0 +1,46 @@
+import Foundation
+import os
+import QuartzCore
+
+/// Signposts for Instruments (PLAN 7: os_signpost around open, first paint and scroll frames).
+enum Perf {
+    static let signposter = OSSignposter(subsystem: "org.cleaneredit.CleanerEdit", category: .pointsOfInterest)
+    static let log = Logger(subsystem: "org.cleaneredit.CleanerEdit", category: "app")
+
+    static func now() -> CFTimeInterval { CACurrentMediaTime() }
+    static func ms(_ seconds: CFTimeInterval) -> Double { (seconds * 1000 * 1000).rounded() / 1000 }
+}
+
+/// Machine-readable results for scripts (bench and spikes): one JSON object per line on stdout.
+enum Report {
+    static func emit(_ event: String, _ fields: [String: Any]) {
+        var obj = fields
+        obj["event"] = event
+        guard let data = try? JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys]),
+              let line = String(data: data, encoding: .utf8) else { return }
+        print(line)
+        fflush(stdout)
+    }
+}
+
+/// How the app was launched. Normal use has no flags; scripts pass `--bench` or `--spike-*`.
+enum LaunchMode: Equatable {
+    case normal
+    case bench
+    case spikePrepare
+    case spikeResolve
+
+    static let current: LaunchMode = {
+        let args = CommandLine.arguments
+        if args.contains("--bench") { return .bench }
+        if args.contains("--spike-prepare") { return .spikePrepare }
+        if args.contains("--spike-resolve") { return .spikeResolve }
+        return .normal
+    }()
+
+    static func value(of flag: String) -> String? {
+        let args = CommandLine.arguments
+        guard let i = args.firstIndex(of: flag), i + 1 < args.count else { return nil }
+        return args[i + 1]
+    }
+}
