@@ -28,7 +28,7 @@ final class TruncationProbe {
         started = true
         self.url = url
         app.open([url])
-        guard let wc = app.mainWindow, let doc = wc.activeDocument else {
+        guard let wc = app.currentWindow, let doc = wc.activeDocument else {
             Report.emit("probeDone", ["ok": false, "error": "open failed"])
             NSApp.terminate(nil)
             return
@@ -50,7 +50,7 @@ final class TruncationProbe {
     }
 
     private func exercise(truncatedTo newSize: Int) {
-        guard let wc = app.mainWindow, let doc = wc.activeDocument else { return }
+        guard let wc = app.currentWindow, let doc = wc.activeDocument else { return }
         let view = wc.editorView
         var fields: [String: Any] = ["truncatedTo": newSize]
         let tree = doc.tree

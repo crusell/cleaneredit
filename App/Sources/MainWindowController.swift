@@ -128,8 +128,9 @@ final class Tab {
     }
 }
 
-/// The one window (PLAN 3.10): optional folder sidebar (3.11), custom tab bar, optional find bar, one editor view
-/// shared by all tabs (or a find-in-files results view), status bar.
+/// An editor window (PLAN 3.10, 3.13): optional folder sidebar (3.11), custom tab bar, optional find bar, one editor
+/// view shared by the window's tabs (or a find-in-files results view), status bar. Each window has its own tabs,
+/// folder and find state; `WindowManager` keeps the list of windows and moves tabs between them.
 @MainActor
 final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuItemValidation {
     private(set) var tabs: [Tab] = []
@@ -147,6 +148,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     private var countedVersion = -1
     private var countGeneration = 0
     var onClose: (() -> Void)?
+    /// All windows (open files are looked up across them; tabs move between them). Nil in tests of one window.
+    weak var manager: WindowManager?
+    /// The frame outside full screen (the session stores it for a full-screen window).
+    private(set) var normalFrame: NSRect?
+    var isFullScreen: Bool { window?.styleMask.contains(.fullScreen) ?? false }
     /// Hot exit (PLAN 5): told about every change to tabs, text, selection, scroll and the window frame.
     weak var session: SessionController?
     /// The open folder (PLAN 3.11), one per window.
@@ -203,6 +209,24 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         tabBar.onSelect = { [weak self] i in self?.activate(i) }
         tabBar.onClose = { [weak self] i in self?.closeTab(at: i) }
         tabBar.onMove = { [weak self] from, to in self?.moveTab(from: from, to: to) }
+        tabBar.draggableID = { [weak self] i in
+            guard let self, self.manager != nil, self.tabs.indices.contains(i), self.tabs[i].findResults == nil else { return nil }
+            return self.tabs[i].id
+        }
+        tabBar.onDropTab = { [weak self] id, i in
+            guard let self, let m = self.manager, let (_, tab) = m.locate(tabID: id) else { return }
+            m.move(tab, to: self, at: i)
+        }
+        tabBar.onTearOff = { [weak self] id, p in
+            guard let self, let m = self.manager, let (source, tab) = m.locate(tabID: id) else { return }
+            let topLeft = NSPoint(x: p.x - 60, y: p.y + 20)
+            // The only tab of a window without a folder: move the window instead of making another one.
+            if source.tabs.count == 1, source.folder == nil, let w = source.window {
+                w.setFrameTopLeftPoint(topLeft)
+                return
+            }
+            m.moveToNewWindow(tab, topLeft: topLeft)
+        }
         editorView.onStateChange = { [weak self] in self?.editorStateChanged() }
         editorView.onViewportChange = { [weak self] in
             self?.session?.noteChange()
@@ -356,6 +380,25 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         refresh()
     }
 
+    /// Removes `tab` without closing it: it moves to another window with its buffer as-is (PLAN 3.13). Like
+    /// closing, removing the last tab closes the window unless it has a folder.
+    func detach(_ tab: Tab) {
+        guard let i = tabs.firstIndex(where: { $0 === tab }) else { return }
+        let wasActive = i == activeIndex
+        if wasActive { tab.viewState = editorView.viewState }
+        tabs.remove(at: i)
+        if tabs.isEmpty { return closeLastTab() }
+        if let a = activeIndex {
+            if wasActive {
+                activeIndex = nil
+                activate(min(i, tabs.count - 1))
+            } else if a > i {
+                activeIndex = a - 1
+            }
+        }
+        refresh()
+    }
+
     /// Closes tab `i`, asking to save unsaved changes. Closing the last tab closes the window.
     @discardableResult
     func closeTab(at i: Int) -> Bool {
@@ -432,8 +475,33 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
 
     func windowShouldClose(_ sender: NSWindow) -> Bool { confirmCloseAll() }
 
-    func windowDidMove(_ notification: Notification) { session?.noteChange() }
-    func windowDidResize(_ notification: Notification) { session?.noteChange() }
+    func windowDidMove(_ notification: Notification) { frameChanged() }
+    func windowDidResize(_ notification: Notification) { frameChanged() }
+
+    private func frameChanged() {
+        if !isFullScreen, let w = window, !w.isMiniaturized { normalFrame = w.frame }
+        session?.noteChange()
+    }
+
+    func windowDidBecomeMain(_ notification: Notification) { manager?.noteMain(self) }
+
+    func windowWillEnterFullScreen(_ notification: Notification) { normalFrame = window?.frame }
+    func windowDidEnterFullScreen(_ notification: Notification) {
+        session?.noteChange()
+        manager?.fullScreenTransitionEnded()
+    }
+    func windowDidFailToEnterFullScreen(_ window: NSWindow) { manager?.fullScreenTransitionEnded() }
+    func windowDidExitFullScreen(_ notification: Notification) { session?.noteChange() }
+
+    // PLAN 3.13: a minimized or fully covered window gives its drawables back; they come back when it shows.
+    func windowDidChangeOcclusionState(_ notification: Notification) { updateVisibility() }
+    func windowDidMiniaturize(_ notification: Notification) { updateVisibility() }
+    func windowDidDeminiaturize(_ notification: Notification) { updateVisibility() }
+
+    private func updateVisibility() {
+        guard let w = window else { return }
+        editorView.isHiddenFromScreen = w.isMiniaturized || !w.occlusionState.contains(.visible)
+    }
 
     /// The active tab's scroll position lives in the editor view; copy it to the tab (session capture, tab switch).
     func storeActiveViewState() {
@@ -613,6 +681,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     @objc func saveDocument(_ sender: Any?) { if let t = activeTab { save(t, choosingLocation: false, background: true) } }
     @objc func saveDocumentAs(_ sender: Any?) { if let t = activeTab { save(t, choosingLocation: true, background: true) } }
     @objc func closeTab(_ sender: Any?) { if let i = activeIndex { closeTab(at: i) } }
+    /// Window › Move Tab to New Window (PLAN 3.13), the menu form of dragging a tab out.
+    @objc func moveTabToNewWindow(_ sender: Any?) { if let t = activeTab { manager?.moveToNewWindow(t) } }
     @objc func selectNextTab(_ sender: Any?) { if let i = activeIndex, tabs.count > 1 { activate((i + 1) % tabs.count) } }
     @objc func selectPreviousTab(_ sender: Any?) {
         if let i = activeIndex, tabs.count > 1 { activate((i + tabs.count - 1) % tabs.count) }
@@ -1013,6 +1083,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             return !(activeDocument?.buffer.selection.isEmpty ?? true)
         case #selector(selectNextTab(_:)), #selector(selectPreviousTab(_:)):
             return tabs.count > 1
+        case #selector(moveTabToNewWindow(_:)):
+            return manager != nil && tabs.count > 1 && activeTab?.findResults == nil
         case #selector(setSyntax(_:)):
             item.state = activeDocument?.syntaxOverride == Self.syntaxOverride(tag: item.tag) ? .on : .off
             return activeDocument != nil

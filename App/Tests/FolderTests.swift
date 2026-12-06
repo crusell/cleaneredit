@@ -260,7 +260,7 @@ final class FolderTests: XCTestCase {
         let session = SessionController(store: store)
         let wc = try openFolder()
         wc.session = session
-        session.window = wc
+        attach(session, [wc])
         XCTAssertNotNil(wait { wc.folder?.bookmark != nil })
         wc.open([folderURL.appendingPathComponent("src/main.swift")])
         wc.activeDocument?.buffer.setCaret(0)
@@ -272,18 +272,20 @@ final class FolderTests: XCTestCase {
         let loaded = try XCTUnwrap(store.load())
         let m = loaded.manifest
         XCTAssertEqual(m.tabs.count, 1)
-        XCTAssertEqual(m.activeTab, 0)
-        XCTAssertEqual(m.folderPath, folderURL.path)
-        XCTAssertEqual(m.sidebarWidth, 300)
-        XCTAssertEqual(m.sidebarHidden, false)
+        XCTAssertEqual(m.windows.count, 1)
+        let w = m.windows[0]
+        XCTAssertEqual(w.activeTab, 0)
+        XCTAssertEqual(w.folderPath, folderURL.path)
+        XCTAssertEqual(w.sidebarWidth, 300)
+        XCTAssertEqual(w.sidebarHidden, false)
         for t in wc.tabs { t.close() }
         wc.closeFolder(nil)
 
-        let (url, bookmark) = try XCTUnwrap(AppDelegate.resolveFolder(try XCTUnwrap(m.folderBookmark)))
+        let (url, bookmark) = try XCTUnwrap(AppDelegate.resolveFolder(try XCTUnwrap(w.folderBookmark)))
         let wc2 = try makeWindow()
         wc2.openFolder(url, bookmark: bookmark)
         for r in m.tabs { wc2.add(Tab(record: r, store: store), activate: false) }
-        wc2.activate(m.activeTab ?? 0)
+        wc2.activate(w.activeTab ?? 0)
         XCTAssertNotNil(wait { wc2.folder?.index.isBuilt == true })
         XCTAssertEqual(FolderController.realPath(wc2.folder!.url), FolderController.realPath(folderURL))
         XCTAssertEqual(text(wc2.activeDocument), "// dirty\nlet a = 1\nprint(\"needle\")\n")

@@ -12,7 +12,7 @@ import EditorCore
 /// - footprint after the preview is closed again.
 extension Bench {
     func measureMarkdown(_ doc: Document, _ view: EditorView, then: @escaping ([String: Any]) -> Void) {
-        guard let wc = app.mainWindow else { return then([:]) }
+        guard let wc = app.currentWindow else { return then([:]) }
         var f: [String: Any] = ["file": doc.displayName, "bytes": doc.tree.byteCount]
         f["footprintPreviewOffMB"] = Bench.mb(MemoryStats.physFootprint())
         let t0 = Perf.now()

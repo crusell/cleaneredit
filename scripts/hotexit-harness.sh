@@ -3,9 +3,11 @@
 # relaunch, verify tabs, text, selections, scroll, lost typing <= one debounce interval, saves without a panel.
 # Uses the sandboxed Release build and its own session (Application Support/CleanerEdit-harness), never the user's.
 # Usage: scripts/hotexit-harness.sh [runs=100] [first-seed=1] [--debounce-override S] [--large FILE] [--folder]
+#        [--windows W]
 # Results: build/hotexit/results.jsonl (--debounce-override is a negative control: with a debounce longer than 1 s,
 # runs must fail. --large Fixtures/log-1g.log adds a dirty 1 GB buffer to every run, PLAN 8 Phase 3. --folder also
-# opens the files' directory as the window's folder and checks it returns, PLAN 8 Phase 5.)
+# opens the files' directory as the window's folder and checks it returns, PLAN 8 Phase 5. --windows 3 opens three
+# folders in three windows, moves tabs between them during the run and checks every window returns, PLAN 8 Phase 8.)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 APP="build/DerivedData/Build/Products/Release/CleanerEdit.app"

@@ -38,7 +38,7 @@ final class SessionTests: XCTestCase {
         let wc = try XCTUnwrap(MainWindowController.make())
         windows.append(wc)
         wc.session = session
-        session.window = wc
+        attach(session, [wc])
         return (session, wc)
     }
 
@@ -65,7 +65,7 @@ final class SessionTests: XCTestCase {
         let (session, wc) = try makeSession()
         let loaded = try XCTUnwrap(session.load())
         for r in loaded.manifest.tabs { wc.add(Tab(record: r, store: session.store), activate: false) }
-        wc.activate(loaded.manifest.activeTab ?? 0)
+        wc.activate(loaded.manifest.windows.first?.activeTab ?? 0)
         return (session, wc, loaded)
     }
 

@@ -11,6 +11,8 @@ final class Bench {
     var busy = false
     /// Folders measured (`Bench+Folder.swift`).
     var foldersMeasured = 0
+    /// Extra windows measured (`Bench+Windows.swift`).
+    var windowsMeasured = false
     private var started = false
     private var opened: [Document] = []
     private let frames = Int(LaunchMode.value(of: "--frames") ?? "") ?? 600
@@ -46,8 +48,15 @@ final class Bench {
             DispatchQueue.main.asyncAfter(deadline: .now() + Bench.settle) {
                 fields["footprintMB"] = Bench.mb(MemoryStats.physFootprint())
                 Report.emit("emptyWindow", fields)
-                self?.busy = false
-                self?.next()
+                guard let self else { return }
+                if let n = Bench.windowsToMeasure {
+                    return self.measureWindows(n) {
+                        self.busy = false
+                        self.next()
+                    }
+                }
+                self.busy = false
+                self.next()
             }
         }
         drawFirstFrameIfOffscreen(empty)
@@ -55,7 +64,7 @@ final class Bench {
 
     /// Offscreen runs get no display pass from AppKit, so the first frame is drawn directly.
     private func drawFirstFrameIfOffscreen(_ tab: Tab?) {
-        guard EditorView.renderOffscreen, tab != nil, let view = app.mainWindow?.editorView else { return }
+        guard EditorView.renderOffscreen, tab != nil, let view = app.currentWindow?.editorView else { return }
         view.layoutSubtreeIfNeeded()
         view.renderFrame()
     }
@@ -68,7 +77,7 @@ final class Bench {
     func next() {
         guard started, !busy else { return }
         guard !queue.isEmpty else {
-            if !opened.isEmpty || foldersMeasured > 0 { finish() }
+            if !opened.isEmpty || foldersMeasured > 0 || windowsMeasured { finish() }
             return
         }
         busy = true
@@ -79,7 +88,7 @@ final class Bench {
         var tabRef: Tab?
         tabRef = app.open(url) { [weak self] presented in
             Perf.signposter.endInterval("OpenToFirstPaint", signpost)
-            guard let self, let doc = tabRef?.document, let view = self.app.mainWindow?.editorView else { return }
+            guard let self, let doc = tabRef?.document, let view = self.app.currentWindow?.editorView else { return }
             self.measure(doc, view, firstPaintMs: Perf.ms(presented - t0))
         }
         drawFirstFrameIfOffscreen(tabRef)

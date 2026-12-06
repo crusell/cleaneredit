@@ -79,7 +79,8 @@ final class ShapedLine {
 }
 
 /// Core Text shaping (PLAN 3.4) with an LRU cache keyed by segment bytes, so a line keeps its shaping
-/// across scrolling and across edits elsewhere. Bounded by count and by total source bytes: a shaped line
+/// across scrolling and across edits elsewhere. One shaper per backing scale, shared by every window's editor
+/// view (PLAN 3.13): the cache is keyed by text, not by document, so windows showing the same lines share them. Bounded by count and by total source bytes: a shaped line
 /// costs roughly 60 bytes of memory per source byte (CTLine runs, glyph array, UTF-16 map), so 192 KB of
 /// source is about 12 MB, enough for several screens of ordinary lines plus a few long-line segments.
 @MainActor
@@ -100,6 +101,19 @@ final class LineShaper {
     var fontIsColor: [Bool] { Self.sharedFontIsColor }
     private var attributes: [NSAttributedString.Key: Any]
     var shapedThisFrame = 0
+
+    private static var byScale: [CGFloat: LineShaper] = [:]
+
+    /// The shaper for `scale`, shared by all editor views on screens of that scale.
+    static func shared(scale: CGFloat) -> LineShaper {
+        if let s = byScale[scale] { return s }
+        let s = LineShaper(style: TextStyle(scale: scale))
+        byScale[scale] = s
+        return s
+    }
+
+    /// Memory pressure (PLAN 3.12): every shared cache.
+    static func purgeAll() { for s in byScale.values { s.purge() } }
 
     init(style: TextStyle) {
         self.style = style
