@@ -177,7 +177,7 @@ extension EditBuffer {
         // Renumber: the new line is the next item of its run, and the items below follow it.
         var edits: [(Range<Int>, [UInt8])] = []
         var newItem = item
-        if case .ordered = p.marker {
+        if case .ordered(let number, _, let delimiter) = p.marker {
             let quote = l.bytes[..<p.quoteEnd]
             var lines = listLines(above: l, quote: quote).map { VLine(bytes: $0.bytes, start: $0.start, moved: false) }
             lines.append(VLine(bytes: l.bytes, start: l.start, moved: false))
@@ -187,6 +187,17 @@ extension EditBuffer {
             while lines.count < 2 * Self.markdownScanLines, let n = nextLine(below), belongsToList(n, quote: quote) {
                 lines.append(VLine(bytes: n.bytes, start: n.start, moved: false))
                 below = n
+            }
+            // The next sibling repeats the number ("1. 1. 1."): so does the new item, and `renumber` keeps that
+            // style (it reads the style from a run's first two items, here the current line and the new one).
+            for v in lines[(k + 1)...] {
+                let q = MarkdownLinePrefix(v.bytes)
+                if v.bytes[q.quoteEnd...].allSatisfy(isBlankByte) || q.indentWidth > p.indentWidth { continue }
+                if q.indentWidth == p.indentWidth, case .ordered(number, _, delimiter) = q.marker {
+                    let digits = p.indentEnd..<(p.indentEnd + String(number + 1).utf8.count)
+                    lines[k].bytes.replaceSubrange(digits, with: Array(String(number).utf8))
+                }
+                break
             }
             Self.renumber(&lines, from: k)
             newItem = lines[k].bytes
@@ -437,6 +448,9 @@ extension EditBuffer {
                 inner.append((w.count, text.count))
             }
         }
+        // Neighbouring selections can claim the same markers (`*a*b*` with `a` and `b` selected); `apply` would
+        // merge the overlapping edits and drop text.
+        for i in edits.indices.dropFirst() where edits[i].0.lowerBound < edits[i - 1].0.upperBound { return false }
         let p = selections.primary
         applyEdits(edits, name: kind == .bold ? "Bold" : kind == .italic ? "Italic" : "Code") { m in
             SelectionSet(m.ranges.indices.map { i in

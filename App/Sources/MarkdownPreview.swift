@@ -20,6 +20,7 @@ final class MarkdownPreview: NSView, WKNavigationDelegate {
     static let debounce: TimeInterval = 0.1
     static let scheme = "ce-file"
     private static let tooLargeMessage = "The preview is off for documents over 5 MB."
+    private static let unavailableMessage = "The preview is unavailable (its content blocker failed to load)."
 
     /// The blocking layers, for tests that prove each one stops a remote load (and that without them it happens).
     struct Protection: OptionSet {
@@ -36,13 +37,16 @@ final class MarkdownPreview: NSView, WKNavigationDelegate {
     /// Blocks shown in the page, and the buffer version they were rendered from.
     private(set) var blocks: [MarkdownBlock] = []
     private(set) var renderedVersion = -1
-    private var renderedDocument: ObjectIdentifier?
+    private weak var renderedDocument: Document?
+    /// The URL the page was loaded at: the only main-frame navigation allowed (and links within it).
+    private var pageURL: URL?
     private var pageLoaded = false
     private var pending: DispatchWorkItem?
     private var generation = 0
     private var rendering = false
     private var lastLine: Double?
     private var scrollSendScheduled = false
+    private var rulesFailed = false
     private static let world = WKContentWorld.world(name: "CleanerEdit")
     private static let queue = DispatchQueue(label: "org.cleaneredit.markdown", qos: .userInitiated)
     nonisolated(unsafe) private static var ruleList: WKContentRuleList?
@@ -92,8 +96,8 @@ final class MarkdownPreview: NSView, WKNavigationDelegate {
         message.isHidden = true
         if webView == nil { makeWebView() }
         webView?.isHidden = false
-        if renderedDocument != ObjectIdentifier(doc) {
-            renderedDocument = ObjectIdentifier(doc)
+        if renderedDocument !== doc {
+            renderedDocument = doc
             resetPage()
             lastLine = nil
         }
@@ -116,8 +120,12 @@ final class MarkdownPreview: NSView, WKNavigationDelegate {
 
     /// The document's text changed: render after the debounce.
     func textChanged(immediately: Bool = false) {
-        guard let doc = document, doc.syntax == .markdown, webView != nil else { return }
+        guard let doc = document, doc.syntax == .markdown else { return }
         if doc.tree.byteCount > Self.sizeLimit { return showMessage(Self.tooLargeMessage) }
+        // Shown while over the limit, and now under it: set the page up for it.
+        if webView == nil || renderedDocument !== doc { return show(doc, folder: assets.root) }
+        // Without the content rules nothing renders: keep saying so.
+        if rulesFailed { return showMessage(Self.unavailableMessage) }
         if !message.isHidden { message.isHidden = true; webView?.isHidden = false }
         guard doc.buffer.version != renderedVersion || !pageLoaded else { return }
         pending?.cancel()
@@ -164,7 +172,9 @@ final class MarkdownPreview: NSView, WKNavigationDelegate {
     private func load(_ blocks: [MarkdownBlock], _ doc: Document) {
         pageLoaded = false
         let base = doc.url.map { Self.assetURL($0.deletingLastPathComponent().resolvingSymlinksInPath().path + "/") }
-        webView?.loadHTMLString(Self.page(blocks), baseURL: base ?? URL(string: "\(Self.scheme):///")!)
+        let url = base ?? URL(string: "\(Self.scheme):///")!
+        pageURL = url
+        webView?.loadHTMLString(Self.page(blocks), baseURL: url)
     }
 
     private func apply(_ diff: MarkdownBlockDiff) {
@@ -190,10 +200,13 @@ final class MarkdownPreview: NSView, WKNavigationDelegate {
         if let doc = document, doc.buffer.version != renderedVersion { textChanged() }
     }
 
-    /// Only our own page loads; links to the web open in the browser, everything else is refused.
+    /// Only our own page loads (raw HTML in it, such as a meta refresh, cannot load another file of the folder),
+    /// and links within it (footnotes) work; links to the web open in the browser, everything else is refused.
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
                  decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void) {
-        if action.navigationType == .other, action.targetFrame?.isMainFrame == true, action.request.url?.scheme == Self.scheme {
+        if action.targetFrame?.isMainFrame == true, let url = action.request.url, let page = pageURL,
+           url.scheme == Self.scheme, url.path == page.path,
+           action.navigationType == .other || (action.navigationType == .linkActivated && url.fragment != nil) {
             return decisionHandler(.allow)
         }
         if action.navigationType == .linkActivated, let url = action.request.url,
@@ -266,7 +279,11 @@ final class MarkdownPreview: NSView, WKNavigationDelegate {
         let id = "CleanerEditBlockRemote-1"
         let finish: @MainActor (WKContentRuleList?) -> Void = { [weak self, weak web] list in
             // Without the rules nothing is shown: remote loads must stay blocked.
-            guard let list else { self?.showMessage("The preview is unavailable (its content blocker failed to load)."); return }
+            guard let list else {
+                self?.rulesFailed = true
+                self?.showMessage(Self.unavailableMessage)
+                return
+            }
             Self.ruleList = list
             guard let self, let web, self.webView === web else { return }
             web.configuration.userContentController.add(list)
@@ -295,6 +312,7 @@ final class MarkdownPreview: NSView, WKNavigationDelegate {
         webView = nil
         document = nil
         renderedDocument = nil
+        pageURL = nil
         resetPage()
         lastLine = nil
     }
@@ -478,9 +496,12 @@ final class AssetSchemeHandler: NSObject, WKURLSchemeHandler {
         MainActor.assumeIsolated { _ = stopped.insert(ObjectIdentifier(task)) }
     }
 
-    /// The real path of `path` if it is a file inside `root` (symbolic links and `..` resolved first).
+    /// The real path of `path` if it is a file inside `root` (symbolic links and `..` resolved first). realpath(3),
+    /// as for the folder's root: `resolvingSymlinksInPath` drops a leading `/private` (`/tmp`, `/var`).
     nonisolated static func allowedPath(_ path: String, root: String) -> String? {
-        let real = URL(fileURLWithPath: path).standardizedFileURL.resolvingSymlinksInPath().path
+        guard let p = realpath(path, nil) else { return nil }
+        defer { free(p) }
+        let real = String(cString: p)
         let r = root.hasSuffix("/") ? root : root + "/"
         return real.hasPrefix(r) ? real : nil
     }

@@ -201,6 +201,25 @@ final class MarkdownTests: XCTestCase {
         XCTAssertEqual(try js(p, "return document.querySelectorAll('script').length") as? Int, 0)    // tag filter
     }
 
+    func testRawHTMLCannotNavigateThePage() throws {
+        let url = try write("doc.md", "# T\n\n<meta http-equiv=\"refresh\" content=\"0;url=img/pic.png\">\n\ntext\n")
+        let (_, p) = try previewWindow(url)
+        pump(1)
+        XCTAssertEqual(try js(p, "return document.getElementById('ce') ? 1 : 0") as? Int, 1)
+    }
+
+    func testFootnoteLinksScrollThePage() throws {
+        var md = "Note[^1].\n\n"
+        for i in 1...100 { md += "Paragraph \(i).\n\n" }
+        let url = try write("doc.md", md + "[^1]: The note.\n")
+        let (_, p) = try previewWindow(url)
+        let top = try XCTUnwrap(try js(p, "return window.scrollY") as? Double)
+        _ = try js(p, "document.querySelector('a[data-footnote-ref]').click(); return 0")
+        XCTAssertTrue(wait(3) { ((try? self.js(p, "return window.scrollY")) as? Double ?? 0) > top + 500 },
+                      "footnote link did not scroll")
+        XCTAssertEqual(try js(p, "return document.getElementById('ce') ? 1 : 0") as? Int, 1)
+    }
+
     func testLocalImagesOnlyFromTheOpenFolder() throws {
         let url = try write("doc.md", "![in](img/pic.png)\n\n![out](../../outside.png)\n\n![abs](\(dir.path)/outside.png)\n")
         let (_, p) = try previewWindow(url)

@@ -267,7 +267,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         }
         editorView.frame = NSRect(x: x, y: StatusBarView.height, width: editorWidth, height: max(0, top - StatusBarView.height))
         if let r = activeTab?.findResults {
-            r.frame = NSRect(x: x, y: StatusBarView.height, width: width, height: max(0, resultsTop - StatusBarView.height))
+            r.frame = NSRect(x: x, y: StatusBarView.height, width: editorWidth, height: max(0, resultsTop - StatusBarView.height))
         }
         layoutPalette()
     }
@@ -389,6 +389,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         activeIndex = nil
         showResultsView(nil)
         editorView.setDocument(placeholder, state: .init())
+        updatePreview()
         if folder == nil { window?.close() } else { refresh() }
     }
 

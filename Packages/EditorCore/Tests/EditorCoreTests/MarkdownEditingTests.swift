@@ -80,6 +80,7 @@ private let nl: [UInt8] = [10]
         #expect(newline("1. a|\n   text\n2. b\n   1. x\n3. c") == "1. a\n2. |\n   text\n3. b\n   1. x\n4. c")
         // "1. 1. 1." lists stay that way.
         #expect(newline("1. a\n1. b|\n1. c") == "1. a\n1. b\n1. |\n1. c")
+        #expect(newline("1. a|\n1. b\n1. c") == "1. a\n1. |\n1. b\n1. c")
         // Another list after a paragraph is left alone.
         #expect(newline("1. a|\n\npara\n\n1. x") == "1. a\n2. |\n\npara\n\n1. x")
     }
@@ -150,6 +151,14 @@ private let nl: [UInt8] = [10]
         #expect(String(decoding: b.tree.copyBytes(0..<b.tree.byteCount), as: UTF8.self) == "**one** **two**")
         #expect(b.selections.all == [Selection(anchor: 2, head: 5), Selection(anchor: 10, head: 13)])
         #expect(b.selections.primary == 1)
+    }
+
+    @Test func overlappingMarkersAreNotApplied() {
+        // `a` and `b` both claim the middle `*`: unwrapping both would merge the edits and drop text.
+        let b = buffer("*a*b*")
+        b.setSelections([Selection(anchor: 1, head: 2), Selection(anchor: 3, head: 4)], primary: 0)
+        #expect(!b.toggleMarkdownWrap(.italic))
+        #expect(String(decoding: b.tree.copyBytes(0..<b.tree.byteCount), as: UTF8.self) == "*a*b*")
     }
 
     @Test func links() {
