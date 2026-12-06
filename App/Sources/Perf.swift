@@ -30,9 +30,14 @@ enum LaunchMode: Equatable {
     case spikePrepare
     case spikeResolve
     case spikeSave
+    /// Hot-exit harness (scripts/hotexit-harness.sh): scripted editing until killed, then verification of the restore.
+    case hotExitDrive
+    case hotExitVerify
 
     static let current: LaunchMode = {
         let args = CommandLine.arguments
+        if args.contains("--hotexit-drive") { return .hotExitDrive }
+        if args.contains("--hotexit-verify") { return .hotExitVerify }
         if args.contains("--bench") { return .bench }
         if args.contains("--spike-prepare") { return .spikePrepare }
         if args.contains("--spike-resolve") { return .spikeResolve }
@@ -40,9 +45,29 @@ enum LaunchMode: Equatable {
         return .normal
     }()
 
+    /// Hosted unit tests run inside the app; they must neither restore nor overwrite the user's session.
+    static let isTesting = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+        || ProcessInfo.processInfo.environment["XCTestBundlePath"] != nil
+
+    /// Hot exit runs in normal use and in the harness.
+    var usesSession: Bool { !Self.isTesting && [.normal, .hotExitDrive, .hotExitVerify].contains(self) }
+
     static func value(of flag: String) -> String? {
         let args = CommandLine.arguments
         guard let i = args.firstIndex(of: flag), i + 1 < args.count else { return nil }
         return args[i + 1]
     }
+}
+
+/// Where session data lives (PLAN 4 Storage, 5 Layout): the container's Application Support/CleanerEdit.
+/// `--session-name <n>` (harness) uses CleanerEdit-<n>, and hosted unit tests use CleanerEdit-tests, so neither
+/// touches the user's session.
+enum SessionPaths {
+    static let root: URL? = {
+        guard let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+        else { return nil }
+        var name = "CleanerEdit"
+        if let n = LaunchMode.value(of: "--session-name") { name += "-" + n } else if LaunchMode.isTesting { name += "-tests" }
+        return support.appendingPathComponent(name, isDirectory: true)
+    }()
 }

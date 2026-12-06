@@ -2,6 +2,7 @@ import AppKit
 import EditorCore
 import Foundation
 import os
+import SessionCore
 
 /// An open buffer: piece tree over the (cloned) original plus edit state, encoding and line endings.
 /// No NSDocument (PLAN 3.10). Saving is atomic through the item-replacement directory (PLAN 3.2); an
@@ -23,6 +24,9 @@ final class Document {
     /// Container file with the transcoded text of a large non-UTF-8 file.
     private(set) var transcodedPath: String?
     private(set) var isLarge = false
+    /// The on-disk file this buffer is based on, as of its last load, save or "keep mine" (PLAN 5 conflicts):
+    /// a restored dirty buffer whose file no longer matches it is a conflict.
+    private(set) var baseFingerprint: FileFingerprint?
 
     /// Text changed outside the editor view (line index ready, reload). Set by the view showing the document.
     var onChange: (() -> Void)?
@@ -50,6 +54,15 @@ final class Document {
         buffer = EditBuffer(tree: PieceTree([UInt8]()))
     }
 
+    /// An Untitled buffer with `tree` as unsaved text (Open Both, Recover…).
+    init(untitled tree: PieceTree, encoding: EncodingInfo = .utf8) {
+        buffer = EditBuffer(tree: tree)
+        buffer.markUnsaved()
+        self.encoding = encoding
+        lineEndings = LineEndingStats.detect(in: tree)
+        isLarge = tree.byteCount >= ByteSource.smallFileLimit
+    }
+
     /// Opens `url`. Large files are cloned into the container and the clone is mapped (PLAN 3.2); if cloning
     /// fails (other volume, network share) the original is mapped directly. The line index runs in the background.
     init(url: URL, encoding forced: TextEncoding? = nil) throws {
@@ -67,6 +80,68 @@ final class Document {
         startPresenting()
     }
 
+    // MARK: Session restore (PLAN 5)
+
+    /// Restores a tab from the session manifest: its snapshot if it had unsaved text, else the file through its
+    /// bookmark. Returns the document and the bookmark to keep (refreshed if it was stale).
+    /// - A snapshot whose file changed on disk since is restored with a conflict flag (keep mine / reload / both).
+    /// - A snapshot whose file is gone (or bookmark dead) is restored as unsaved text that remembers its path.
+    /// - A clean file reopens from disk; if it changed, that is simply the new content.
+    static func restore(_ r: TabRecord, snapshotPath: String?) throws -> (Document, Data?) {
+        var url = r.path.map { URL(fileURLWithPath: $0) }
+        var bookmark = r.bookmark
+        if let data = r.bookmark {
+            var stale = false
+            if let u = try? URL(resolvingBookmarkData: data, options: [.withSecurityScope], relativeTo: nil,
+                                bookmarkDataIsStale: &stale) {
+                url = u
+                if stale {
+                    let ok = u.startAccessingSecurityScopedResource()
+                    bookmark = (try? u.bookmarkData(options: [.withSecurityScope], includingResourceValuesForKeys: nil,
+                                                    relativeTo: nil)) ?? data
+                    if ok { u.stopAccessingSecurityScopedResource() }
+                }
+            }
+        }
+        let encoding = EncodingInfo(TextEncoding(rawValue: r.encoding) ?? .utf8, bom: r.hasBOM)
+        if let snapshotPath {
+            return (try Document(snapshot: snapshotPath, url: url, record: r, encoding: encoding), bookmark)
+        }
+        guard let url else { return (Document(), nil) }
+        // The recorded encoding (perhaps a Reopen with Encoding) holds only for the same file contents.
+        let ok = url.startAccessingSecurityScopedResource()
+        defer { if ok { url.stopAccessingSecurityScopedResource() } }
+        let unchanged = r.fingerprint != nil && FileFingerprint(path: url.resolvingSymlinksInPath().path) == r.fingerprint
+        return (try Document(url: url, encoding: unchanged ? encoding.encoding : nil), bookmark)
+    }
+
+    private init(snapshot path: String, url: URL?, record r: TabRecord, encoding: EncodingInfo) throws {
+        let text: LoadedText
+        do { text = try DocumentIO.loadSnapshot(path: path) } catch {
+            throw DocumentError(error, url: url ?? URL(fileURLWithPath: path))
+        }
+        buffer = EditBuffer(tree: text.tree)
+        buffer.markUnsaved()
+        self.url = url
+        self.encoding = encoding
+        lineEndings = text.lineEndings
+        isReadOnly = r.isReadOnly
+        isLarge = text.tree.byteCount >= ByteSource.smallFileLimit
+        baseFingerprint = r.fingerprint
+        if let url {
+            if url.startAccessingSecurityScopedResource() { accessingURL = url }
+            let p = url.resolvingSymlinksInPath().path
+            if let now = FileFingerprint(path: p) {
+                diskStamp = DiskStamp(path: p)
+                hasExternalConflict = now != r.fingerprint
+            } else {
+                isMissingOnDisk = true
+            }
+            startPresenting()
+        }
+        if let src = text.pendingIndex { startLineIndex(src, snapshot: text.tree) }
+    }
+
     /// Stops file presentation and security-scoped access (tab closed).
     func close() {
         for t in indexTasks { t.cancel() }
@@ -82,12 +157,14 @@ final class Document {
         let text: LoadedText
         let clone: String?
         let stamp: DiskStamp?
+        let fingerprint: FileFingerprint?
     }
 
     private static func load(_ url: URL, encoding: TextEncoding?) throws -> Loaded {
         // Resolved so a symlink's size is its target's and the clone is of the target, not of the link.
         let path = url.resolvingSymlinksInPath().path
         let stamp = DiskStamp(path: path)
+        let fingerprint = FileFingerprint(path: path)
         var mapPath = path
         var clone: String?
         let dir = buffersDirectory()
@@ -103,7 +180,7 @@ final class Document {
         }
         do {
             let text = try DocumentIO.load(path: mapPath, encoding: encoding, scratchDirectory: dir?.path)
-            return Loaded(text: text, clone: clone, stamp: stamp)
+            return Loaded(text: text, clone: clone, stamp: stamp, fingerprint: fingerprint)
         } catch {
             if let clone { try? FileManager.default.removeItem(atPath: clone) }
             throw DocumentError(error, url: url)
@@ -118,6 +195,7 @@ final class Document {
         clonePath = loaded.clone
         transcodedPath = text.transcodedPath
         diskStamp = loaded.stamp
+        baseFingerprint = loaded.fingerprint
         isLarge = (loaded.stamp?.size ?? 0) >= ByteSource.smallFileLimit
         isMissingOnDisk = false
         hasExternalConflict = false
@@ -237,7 +315,8 @@ final class Document {
             startPresenting()
         }
         encoding = enc
-        diskStamp = DiskStamp(path: dest.path)
+        diskStamp = DiskStamp(path: writeURL.path)
+        baseFingerprint = FileFingerprint(path: writeURL.path)
         isMissingOnDisk = false
         hasExternalConflict = false
         buffer.markSaved()
@@ -282,20 +361,21 @@ final class Document {
     /// The user chose to keep the edited buffer after an external change.
     func keepBufferAfterConflict() {
         hasExternalConflict = false
+        if let url { baseFingerprint = FileFingerprint(path: url.resolvingSymlinksInPath().path) }
         onStateChange?()
     }
 
     // MARK: Container
 
     static func buffersDirectory() -> URL? {
-        guard let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-        else { return nil }
-        let dir = support.appendingPathComponent("CleanerEdit/buffers", isDirectory: true)
+        guard let root = SessionPaths.root else { return nil }
+        let dir = root.appendingPathComponent("buffers", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
     }
 
-    /// No session restore yet (Phase 2), so clones and transcoded files left from a previous run are unreferenced.
+    /// Clones and transcoded files are never referenced by the session (the large tier is Phase 3; Phase 2
+    /// snapshots every dirty buffer as text), so those left from a previous run are unreferenced.
     static func cleanUpBuffers() {
         guard let dir = buffersDirectory(),
               let items = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)

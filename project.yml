@@ -40,6 +40,9 @@ targets:
       - path: App/Sources
     dependencies:
       - package: EditorCore
+        product: EditorCore
+      - package: EditorCore
+        product: SessionCore
       - package: Sparkle
     settings:
       base:

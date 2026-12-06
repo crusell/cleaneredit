@@ -1,19 +1,25 @@
 import AppKit
 import EditorCore
+import SessionCore
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private(set) var mainWindow: MainWindowController?
     private var bench: Bench?
     private var spikes: SpikeRunner?
     private var saveSpike: SaveSpike?
     private var updater: Updater?
     private var memoryPressure: DispatchSourceMemoryPressure?
+    private(set) var session: SessionController?
+    private var harness: HotExitHarness?
 
     func applicationWillFinishLaunching(_ notification: Notification) {
         // The first NSDocumentController created becomes the shared one; ours routes Open Recent to tabs.
         _ = DocumentController()
         NSApp.mainMenu = MainMenu.build(target: self)
+        if LaunchMode.current == .hotExitDrive, CommandLine.arguments.contains("--session-reset"), let root = SessionPaths.root {
+            try? FileManager.default.removeItem(at: root)
+        }
         // Before files arrive, or it would delete the clones of files opened at launch.
         Document.cleanUpBuffers()
         // Created before files arrive: `application(_:open:)` runs before didFinishLaunching.
@@ -21,8 +27,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .bench: bench = Bench(app: self)
         case .spikePrepare, .spikeResolve: spikes = SpikeRunner(mode: LaunchMode.current)
         case .spikeSave: saveSpike = SaveSpike()
+        case .hotExitDrive, .hotExitVerify: harness = HotExitHarness(app: self)
         case .normal: break
         }
+        // The session is read before anything else (PLAN 3.12) and before files from the launch event arrive,
+        // which then open after the restored tabs.
+        if LaunchMode.current.usesSession { restoreSession() }
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -31,8 +41,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .bench: bench?.start()
         case .spikePrepare, .spikeResolve: spikes?.start()
         case .spikeSave: saveSpike?.start()
-        case .normal:
+        case .normal, .hotExitDrive, .hotExitVerify:
             if mainWindow == nil { openUntitled() }
+            harness?.start()
         }
     }
 
@@ -41,7 +52,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .bench: bench?.enqueue(urls)
         case .spikePrepare, .spikeResolve: spikes?.received(urls)
         case .spikeSave: saveSpike?.received(urls)
-        case .normal: open(urls)
+        case .normal, .hotExitVerify: open(urls)
+        case .hotExitDrive:
+            open(urls)
+            harness?.received(urls)
         }
     }
 
@@ -52,15 +66,78 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return true
     }
 
-    /// No hot exit yet (Phase 2): unsaved changes are asked about before quitting.
+    /// Hot exit: quitting never asks; the session (with unsaved text) is written synchronously (PLAN 5).
+    /// Without a session (measurement runs, hosted tests), or if it could not be written, unsaved changes are
+    /// asked about as before.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        (mainWindow?.confirmCloseAll() ?? true) ? .terminateNow : .terminateCancel
+        if let session, session.flush(wait: true) { return .terminateNow }
+        return (mainWindow?.confirmCloseAll() ?? true) ? .terminateNow : .terminateCancel
+    }
+
+    // MARK: Session (PLAN 5)
+
+    private func restoreSession() {
+        guard let root = SessionPaths.root else { return }
+        let store: SessionStore
+        do { store = try SessionStore(directory: root) } catch {
+            Perf.log.error("session directory unavailable: \(String(describing: error))")
+            return
+        }
+        let session = SessionController(store: store)
+        self.session = session
+        let loaded = session.load()
+        let center = NotificationCenter.default
+        center.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { _ = self?.session?.flush() }
+        }
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.willSleepNotification, object: nil,
+                                                          queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { _ = self?.session?.flush(wait: true) }
+        }
+        guard let m = loaded?.manifest, !m.tabs.isEmpty else { return }
+        guard let wc = ensureWindow(frame: m.windowFrame.map(NSRectFromString)) else { return }
+        for r in m.tabs { wc.add(Tab(record: r, store: store), activate: false) }
+        wc.activate(min(max(0, m.activeTab ?? 0), wc.tabs.count - 1))
+    }
+
+    /// Recover… : orphaned snapshots (text a crash left without a manifest entry) open as Untitled tabs.
+    @objc func recoverUnsavedBuffers(_ sender: Any?) {
+        guard let session else { return }
+        let orphans = session.store.orphans()
+        guard !orphans.isEmpty else { return }
+        let alert = NSAlert()
+        alert.messageText = orphans.count == 1 ? "Recover 1 unsaved buffer?" : "Recover \(orphans.count) unsaved buffers?"
+        alert.informativeText = "This text is from earlier sessions that ended before it was recorded. "
+            + "Each buffer opens as an Untitled tab. Unrecovered buffers are deleted after 7 days."
+        alert.addButton(withTitle: "Recover")
+        alert.addButton(withTitle: "Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        recover(orphans)
+    }
+
+    /// Opens `orphans` as Untitled tabs and removes them once the session holds their text.
+    func recover(_ orphans: [URL]) {
+        guard let session, let wc = ensureWindow() else { return }
+        var recovered: [URL] = []
+        for url in orphans {
+            guard let text = try? DocumentIO.loadSnapshot(path: url.path) else { continue }
+            wc.add(Tab(document: Document(untitled: text.tree)), activate: true, at: wc.tabs.count)
+            recovered.append(url)
+        }
+        guard session.flush(wait: true) else { return }
+        session.store.removeOrphans(recovered)
+    }
+
+    var canRecover: Bool { session?.hasOrphans ?? false }
+
+    func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        item.action == #selector(recoverUnsavedBuffers(_:)) ? canRecover : true
     }
 
     // MARK: Window and tabs
 
-    /// The one window, created on demand.
-    private func ensureWindow() -> MainWindowController? {
+    /// The one window, created on demand (at `frame` when restoring a session).
+    private func ensureWindow(frame: NSRect? = nil) -> MainWindowController? {
         if let mainWindow { return mainWindow }
         guard let wc = MainWindowController.make() else {
             Perf.log.error("Metal unavailable")
@@ -68,6 +145,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         wc.editorView.onFirstPresent = { [weak self] _ in self?.afterFirstFrame() }
         wc.onClose = { [weak self, weak wc] in if self?.mainWindow === wc { self?.mainWindow = nil } }
+        // Only on a connected screen: a frame from a display that is gone would put the window off screen.
+        if let frame, frame.width > 0, frame.height > 0, NSScreen.screens.contains(where: { $0.visibleFrame.intersects(frame) }) {
+            wc.window?.setFrame(frame, display: false)
+        }
+        wc.session = session
+        session?.window = wc
         mainWindow = wc
         wc.showWindow(nil)
         return wc
