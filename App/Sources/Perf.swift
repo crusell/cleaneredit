@@ -52,8 +52,19 @@ enum LaunchMode: Equatable {
     static let isTesting = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
         || ProcessInfo.processInfo.environment["XCTestBundlePath"] != nil
 
-    /// Hot exit runs in normal use and in the harness.
-    var usesSession: Bool { !Self.isTesting && [.normal, .hotExitDrive, .hotExitVerify].contains(self) }
+    /// Hot exit runs in normal use and in the harness, and in the bench modes that measure a restored session or
+    /// soak with autosave on (Bench+Session.swift, Bench+Soak.swift; always under `--session-name`).
+    var usesSession: Bool {
+        guard !Self.isTesting else { return false }
+        if self == .bench { return Self.benchUsesSession }
+        return [.normal, .hotExitDrive, .hotExitVerify].contains(self)
+    }
+
+    static let benchUsesSession: Bool = {
+        let args = CommandLine.arguments
+        return value(of: "--session-name") != nil
+            && ["--bench-session-make", "--bench-session-restore", "--soak"].contains(where: args.contains)
+    }()
 
     static func value(of flag: String) -> String? {
         let args = CommandLine.arguments

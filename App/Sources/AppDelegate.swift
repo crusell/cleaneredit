@@ -18,11 +18,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private var probe: TruncationProbe?
 
     func applicationWillFinishLaunching(_ notification: Notification) {
-        windows.onFirstFrame = { [weak self] in self?.afterFirstFrame() }
+        windows.onFirstFrame = { [weak self] t in self?.afterFirstFrame(t) }
         // The first NSDocumentController created becomes the shared one; ours routes Open Recent to tabs.
         _ = DocumentController()
         NSApp.mainMenu = MainMenu.build(target: self)
-        if LaunchMode.current == .hotExitDrive, CommandLine.arguments.contains("--session-reset"), let root = SessionPaths.root {
+        // Only a named session (harness, bench) can be reset; never the user's.
+        if LaunchMode.current.usesSession, LaunchMode.value(of: "--session-name") != nil,
+           CommandLine.arguments.contains("--session-reset"), let root = SessionPaths.root {
             try? FileManager.default.removeItem(at: root)
         }
         // Before files arrive, or it would delete the clones of files opened at launch. With a session, loading it
@@ -61,8 +63,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         case .spikePrepare, .spikeResolve: spikes?.received(urls)
         case .spikeSave: saveSpike?.received(urls)
         case .truncateProbe: probe?.received(urls)
-        // Finder drops and "Open With": Option held opens a new window (PLAN 3.13).
-        case .normal, .hotExitVerify: open(urls, inNewWindow: NSEvent.modifierFlags.contains(.option))
+        // Finder drops and "Open With": a new window per the setting, Option held does the opposite (PLAN 3.13).
+        case .normal, .hotExitVerify: open(urls, inNewWindow: Preferences.opensInNewWindowNow)
         case .hotExitDrive:
             open(urls)
             harness?.received(urls)
@@ -216,7 +218,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         panel.allowsMultipleSelection = false
         panel.prompt = "Open Folder"
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        open([url], inNewWindow: NSEvent.modifierFlags.contains(.option))
+        open([url], inNewWindow: Preferences.opensInNewWindowNow)
     }
 
     /// Opens one file and activates it; nil if it could not be loaded.
@@ -228,8 +230,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         return tab
     }
 
+    /// When the first window first presented a frame (CACurrentMediaTime clock); the restore bench reads it.
+    private(set) var firstFrameTime: CFTimeInterval?
+
     /// Sparkle is loaded after the first frame (PLAN 3.12 Startup), and only once a feed is configured.
-    private func afterFirstFrame() {
+    private func afterFirstFrame(_ t: CFTimeInterval) {
+        firstFrameTime = t
         guard LaunchMode.current == .normal, updater == nil else { return }
         updater = Updater.startIfConfigured()
         if updater != nil { NSApp.mainMenu = MainMenu.build(target: self) }
@@ -239,7 +245,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     // MARK: Actions
 
-    /// Open… (⌘O) into the current window; Option held when confirming opens a new window (PLAN 3.13).
+    /// Open… (⌘O) into the current window, or a new one per the setting; Option held when confirming does the
+    /// opposite (PLAN 3.13).
     @objc func openDocument(_ sender: Any?) { runOpenPanel(inNewWindow: false) }
 
     /// Open in New Window… (⌥⌘O).
@@ -250,12 +257,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         panel.allowsMultipleSelection = true
         panel.canChooseDirectories = true
         guard panel.runModal() == .OK else { return }
-        open(panel.urls, inNewWindow: inNewWindow || NSEvent.modifierFlags.contains(.option))
+        open(panel.urls, inNewWindow: inNewWindow || Preferences.opensInNewWindowNow)
     }
 
     @objc func newDocument(_ sender: Any?) { openUntitled() }
 
     @objc func checkForUpdates(_ sender: Any?) { updater?.checkForUpdates() }
+
+    // MARK: Settings (PLAN 9)
+
+    private(set) var settings: SettingsWindowController?
+
+    /// Settings… (⌘,): built on first use, released when closed.
+    @objc func showSettings(_ sender: Any?) {
+        if settings == nil {
+            let updates = updater.map { u in
+                SettingsWindowController.UpdateSetting(get: { u.automaticallyChecks }, set: { u.automaticallyChecks = $0 })
+            }
+            let wc = SettingsWindowController(updates: updates)
+            wc.onClose = { [weak self] in DispatchQueue.main.async { self?.settings = nil } }
+            settings = wc
+        }
+        settings?.showWindow(nil)
+        settings?.window?.makeKeyAndOrderFront(nil)
+    }
 
     // MARK: Memory pressure (PLAN 3.12)
 
@@ -268,7 +293,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         memoryPressure = source
     }
 
-    func purgeCaches() { windows.purgeCaches() }
+    /// Drops every cache, then hands the freed malloc pages back to the system: without that, memory freed by
+    /// dropped syntax trees stays dirty in malloc's regions and still counts toward the footprint.
+    func purgeCaches() {
+        windows.purgeCaches()
+        malloc_zone_pressure_relief(nil, 0)
+    }
 }
 
 
@@ -278,7 +308,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 final class DocumentController: NSDocumentController {
     override func openDocument(withContentsOf url: URL, display displayDocument: Bool,
                                completionHandler: @escaping (NSDocument?, Bool, (any Error)?) -> Void) {
-        (NSApp.delegate as? AppDelegate)?.open([url], inNewWindow: NSEvent.modifierFlags.contains(.option))
+        (NSApp.delegate as? AppDelegate)?.open([url], inNewWindow: Preferences.opensInNewWindowNow)
         completionHandler(nil, false, nil)
     }
 }

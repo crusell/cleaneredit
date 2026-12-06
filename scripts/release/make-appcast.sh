@@ -1,0 +1,19 @@
+#!/bin/bash
+# Generates the Sparkle appcast (PLAN 4: EdDSA-signed, hosted on GitHub Releases/Pages) for the update archives in
+# DIR (notarized DMGs, optionally with same-named .md/.html release notes). Sparkle's generate_appcast signs each
+# archive with the private EdDSA key (from the keychain, or CE_ED_KEY_FILE) and writes DIR/appcast.xml.
+#   CE_DOWNLOAD_URL_PREFIX   where the DMGs are downloaded from, e.g.
+#                            https://github.com/<owner>/CleanerEdit/releases/download/v1.0.0/
+#   CE_ED_KEY_FILE           optional: private key file (generate_keys -x); default: the login keychain
+# Usage: scripts/release/make-appcast.sh DIR
+set -euo pipefail
+source "$(dirname "$0")/common.sh"
+DIR="${1:?usage: make-appcast.sh DIR}"
+need_env CE_DOWNLOAD_URL_PREFIX
+need_sparkle
+KEY=()
+[[ -n "${CE_ED_KEY_FILE:-}" ]] && KEY=(--ed-key-file "$CE_ED_KEY_FILE")
+"$SPARKLE_BIN/generate_appcast" "${KEY[@]}" --download-url-prefix "$CE_DOWNLOAD_URL_PREFIX" \
+  --maximum-deltas 0 "$DIR"
+grep -q 'sparkle:edSignature' "$DIR/appcast.xml" || { echo "error: appcast has no EdDSA signatures" >&2; exit 1; }
+echo "Wrote $DIR/appcast.xml"

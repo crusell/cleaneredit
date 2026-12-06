@@ -320,3 +320,71 @@ private final class TabStrip: NSView, NSDraggingSource {
         updateHover(point(event))
     }
 }
+
+// MARK: Accessibility (PLAN 3.6)
+
+/// The bar is a tab group; each tab is a radio button VoiceOver can press (select) or close (custom action).
+extension TabBarView {
+    override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityRole() -> NSAccessibility.Role? { .tabGroup }
+    override func accessibilityLabel() -> String? { "Tabs" }
+
+    override func accessibilityChildren() -> [Any]? {
+        var children: [Any] = accessibilityTabs() ?? []
+        if !overflowButton.isHidden { children.append(overflowButton) }
+        return children
+    }
+
+    override func accessibilityTabs() -> [Any]? { items.indices.map { TabElement(bar: self, index: $0) } }
+}
+
+/// One tab for accessibility. Made fresh on each query; equal elements compare equal, so VoiceOver keeps its place.
+/// AppKit calls these on the main thread.
+final class TabElement: NSAccessibilityElement {
+    weak var bar: TabBarView?
+    let index: Int
+
+    @MainActor init(bar: TabBarView, index: Int) {
+        self.bar = bar
+        self.index = index
+        super.init()
+        setAccessibilityParent(bar)
+    }
+
+    override func isEqual(_ object: Any?) -> Bool {
+        guard let o = object as? TabElement else { return false }
+        return o.bar === bar && o.index == index
+    }
+
+    override var hash: Int { index }
+
+    private func onBar<T: Sendable>(_ f: @MainActor (TabBarView) -> T?) -> T? {
+        let b = bar, i = index
+        return MainActor.assumeIsolated { b.flatMap { i < $0.items.count ? f($0) : nil } }
+    }
+
+    override func accessibilityRole() -> NSAccessibility.Role? { .radioButton }
+    override func accessibilityRoleDescription() -> String? { "tab" }
+    override func accessibilityLabel() -> String? {
+        onBar { [index] b in b.items[index].title + (b.items[index].isDirty ? ", edited" : "") }
+    }
+    override func accessibilityHelp() -> String? { onBar { [index] b in b.items[index].toolTip } }
+    override func accessibilityValue() -> Any? { NSNumber(value: isAccessibilitySelected()) }
+    override func isAccessibilitySelected() -> Bool { onBar { [index] b in b.activeIndex == index } ?? false }
+
+    override func accessibilityFrame() -> NSRect {
+        onBar { [index] b in
+            b.visible.contains(index) ? NSAccessibility.screenRect(fromView: b, rect: b.rect(forTab: index)) : nil
+        } ?? .zero
+    }
+
+    override func accessibilityPerformPress() -> Bool {
+        onBar { [index] b in b.onSelect?(index); return true } ?? false
+    }
+
+    override func accessibilityCustomActions() -> [NSAccessibilityCustomAction]? {
+        [NSAccessibilityCustomAction(name: "Close Tab") { [weak self] in
+            self?.onBar { [index = self?.index ?? 0] b in b.onClose?(index); return true } ?? false
+        }]
+    }
+}

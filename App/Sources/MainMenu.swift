@@ -14,6 +14,8 @@ enum MainMenu {
             item.target = target
         }
         appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: "Settings…", action: #selector(AppDelegate.showSettings(_:)), keyEquivalent: ",").target = target
+        appMenu.addItem(.separator())
         let services = NSMenu()
         appMenu.addItem(withTitle: "Services", action: nil, keyEquivalent: "").submenu = services
         NSApp.servicesMenu = services

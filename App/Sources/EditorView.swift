@@ -602,6 +602,9 @@ final class EditorView: NSView {
         if !isHiddenFromScreen || Self.renderOffscreen { renderFrame() }
     }
 
+    /// Frames encoded by every editor view since launch (idle check, PLAN 7: no frames when idle).
+    static var framesEncoded = 0
+
     func renderFrame() {
         let start = Perf.now()
         let state = Perf.signposter.beginInterval("Frame")
@@ -616,7 +619,10 @@ final class EditorView: NSView {
         if let first = onFirstPresent { presented = { t in Task { @MainActor in first(t) } } }
         let drew = encoder.draw(quads, layer: metalLayer, offscreen: Self.renderOffscreen, clear: theme.background,
                                 completed: completed, shown: presented)
-        if drew { onFirstPresent = nil }   // otherwise the next frame retries
+        if drew {
+            onFirstPresent = nil   // otherwise the next frame retries
+            Self.framesEncoded += 1
+        }
         lastFrameCPUms = (Perf.now() - start) * 1000
         scheduleMemoryRelief()
         Perf.signposter.endInterval("Frame", state)

@@ -59,6 +59,34 @@ func writeFile(_ path: String, _ bytes: [UInt8]) {
         #expect(w.previousGrapheme(beforeByte: eEnd + family) == eEnd)
         #expect(w.previousGrapheme(beforeByte: eEnd) == 1)
     }
+
+    @Test func linesForAccessibility() {
+        // "ab\n" "é😀\n" "" : UTF-16 lengths 3, 4 (é 1, 😀 2, \n 1), then an empty last line.
+        let w = TextWindow(bytes: Array("ab\né😀\n".utf8), at: 0)
+        #expect(w.lineStarts() == [0, 3, 7])
+        #expect(w.lineCount == 3)
+        #expect(w.line(forUTF16: 0) == 0)
+        #expect(w.line(forUTF16: 2) == 0)          // the "\n" belongs to its line
+        #expect(w.line(forUTF16: 3) == 1)
+        #expect(w.line(forUTF16: 6) == 1)
+        #expect(w.line(forUTF16: 7) == 2)
+        #expect(w.line(forUTF16: 99) == 2)         // clamped
+        #expect(w.line(forUTF16: -5) == 0)
+        #expect(w.utf16Range(forLine: 0) == 0..<3)
+        #expect(w.utf16Range(forLine: 1) == 3..<7)
+        #expect(w.utf16Range(forLine: 2) == 7..<7)
+        #expect(w.utf16Range(forLine: 3) == nil)
+        #expect(w.utf16Range(forLine: -1) == nil)
+        // Round trip: every offset lies in the range of its line.
+        for u in 0..<w.length { #expect(w.utf16Range(forLine: w.line(forUTF16: u))!.contains(u)) }
+    }
+
+    @Test func linesWithoutNewline() {
+        let w = TextWindow(bytes: Array("one line".utf8), at: 40)
+        #expect(w.lineCount == 1)
+        #expect(w.utf16Range(forLine: 0) == 0..<8)
+        #expect(w.line(forUTF16: 8) == 0)
+    }
 }
 
 @Suite struct RegexTests {
