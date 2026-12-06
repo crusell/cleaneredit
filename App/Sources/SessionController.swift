@@ -19,6 +19,7 @@ final class SessionController {
     private let queue = DispatchQueue(label: "org.cleaneredit.session", qos: .utility)
     private var timer: DispatchWorkItem?
     private var firstChange: CFTimeInterval?
+    private var lastChange: CFTimeInterval = 0
     private(set) var generation: UInt64 = 0
 
     /// Measurement and harness hook, on the main thread after each commit: generation, main-thread capture ms,
@@ -38,15 +39,24 @@ final class SessionController {
     }
 
     /// Schedules a capture (debounced).
+    /// Hot path (every keystroke and scroll event): only records the time; one pending timer re-checks the deadline.
     func noteChange() {
         let now = Perf.now()
-        let first = firstChange ?? now
-        firstChange = first
-        let deadline = min(now + debounce, first + maxDelay)
-        timer?.cancel()
-        let work = DispatchWorkItem { [weak self] in MainActor.assumeIsolated { self?.flush() } }
+        lastChange = now
+        if firstChange == nil { firstChange = now }
+        if timer == nil { schedule(after: debounce) }
+    }
+
+    private func schedule(after delay: CFTimeInterval) {
+        let work = DispatchWorkItem { [weak self] in MainActor.assumeIsolated { self?.timerFired() } }
         timer = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + max(0, deadline - now), execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + max(0, delay), execute: work)
+    }
+
+    private func timerFired() {
+        guard let first = firstChange else { timer = nil; return }
+        let remaining = min(lastChange + debounce, first + maxDelay) - Perf.now()
+        if remaining > 0 { schedule(after: remaining) } else { flush() }
     }
 
     /// Captures the session now. `wait` blocks until it is on disk (quit, sleep).
@@ -161,5 +171,5 @@ final class SessionController {
 
     // MARK: Recover… (PLAN 5 Crash safety)
 
-    var hasOrphans: Bool { !store.orphans().isEmpty }
+    var hasOrphans: Bool { store.hasOrphans }
 }

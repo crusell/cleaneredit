@@ -250,9 +250,17 @@ public final class SessionStore: @unchecked Sendable {
 
     /// Orphaned snapshots, newest first.
     public func orphans() -> [URL] {
-        let urls = snapshotFiles(in: orphaned).map { orphaned.appendingPathComponent($0) }
-        func date(_ u: URL) -> Date { (try? u.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast }
-        return urls.sorted { date($0) > date($1) }
+        orphanDates().sorted { ($0.date ?? .distantPast) > ($1.date ?? .distantPast) }.map(\.url)
+    }
+
+    /// Cheap check for menu validation: one directory listing, no stat or sort.
+    public var hasOrphans: Bool { !snapshotFiles(in: orphaned).isEmpty }
+
+    private func orphanDates() -> [(url: URL, date: Date?)] {
+        snapshotFiles(in: orphaned).map { name in
+            let u = orphaned.appendingPathComponent(name)
+            return (u, (try? u.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate)
+        }
     }
 
     public func removeOrphans(_ urls: [URL]) {
@@ -262,9 +270,8 @@ public final class SessionStore: @unchecked Sendable {
     }
 
     func purgeOrphans(now: Date) {
-        for u in orphans() {
-            let d = (try? u.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? now
-            if now.timeIntervalSince(d) > Self.orphanLifetime { try? FileManager.default.removeItem(at: u) }
+        for (u, d) in orphanDates() where now.timeIntervalSince(d ?? now) > Self.orphanLifetime {
+            try? FileManager.default.removeItem(at: u)
         }
     }
 }
