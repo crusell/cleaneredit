@@ -478,6 +478,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         if doc.isMissingOnDisk { parts.append("Deleted on disk") }
         if doc.hasExternalConflict { parts.append("Changed on disk") }
         if doc.isLarge { parts.append(doc.isUncloned ? "Large file (not cloned)" : "Large file") }
+        if let syntax = doc.syntax {
+            parts.append(doc.tree.byteCount > Highlighter.sizeLimit ? "\(syntax.displayName) (not highlighted)" : syntax.displayName)
+        } else {
+            parts.append("Plain Text")
+        }
         let le = doc.lineEndings
         parts.append(le.isMixed ? "Mixed (\(le.majority.displayName))" : le.majority.displayName)
         parts.append(doc.encoding.displayName)
@@ -929,6 +934,24 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         UserDefaults.standard.set(editorView.showMinimap, forKey: Self.minimapKey)
     }
 
+    // MARK: Syntax (PLAN 3.7)
+
+    @objc func setSyntax(_ sender: NSMenuItem) {
+        guard let doc = activeDocument else { return }
+        switch sender.tag {
+        case -2: doc.syntaxOverride = nil
+        case -1: doc.syntaxOverride = .some(nil)
+        default: doc.syntaxOverride = .some(SyntaxLanguage.allCases[sender.tag])
+        }
+        editorView.minimap.invalidate()
+        editorView.needsDisplay = true
+    }
+
+    /// Memory pressure (PLAN 3.12): syntax trees of the tabs not shown are dropped.
+    func dropInactiveHighlighting() {
+        for t in tabs where t !== activeTab { t.document?.dropHighlighting() }
+    }
+
     // MARK: Validation
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
@@ -959,6 +982,15 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             return !(activeDocument?.buffer.selection.isEmpty ?? true)
         case #selector(selectNextTab(_:)), #selector(selectPreviousTab(_:)):
             return tabs.count > 1
+        case #selector(setSyntax(_:)):
+            let o = activeDocument?.syntaxOverride
+            let on = switch item.tag {
+            case -2: o == nil
+            case -1: o == .some(nil)
+            default: o == .some(SyntaxLanguage.allCases[item.tag])
+            }
+            item.state = on ? .on : .off
+            return activeDocument != nil
         case #selector(reopenWithEncoding(_:)):
             item.state = activeDocument?.encoding.encoding == TextEncoding.allCases[item.tag] ? .on : .off
             return activeDocument.map { $0.url != nil && !$0.isSaving } ?? false

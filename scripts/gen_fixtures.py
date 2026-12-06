@@ -200,6 +200,88 @@ def folder_fixture(root, files, size, tag):
     print("done %s" % root)
 
 
+SOURCE_TEMPLATES = {
+    # Phase 6 (PLAN 8): ordinary source files of about 10 MB for the highlighting keystroke budget.
+    "swift": """/// Document %(i)d: a type with properties, methods and control flow.
+final class Item%(i)d: Base, Equatable {
+    private(set) var count = %(i)d
+    let name: String = "item-%(i)d"
+    var values: [Int] = [1, 2, 3]
+
+    init(count: Int) {
+        self.count = count
+        super.init()
+    }
+
+    // Returns the scaled value or nil.
+    func scaled(by factor: Double) -> Double? {
+        guard factor > 0.5 else { return nil }
+        let total = values.reduce(0, +) * count
+        if total %% 2 == 0 && name.hasPrefix("item") {
+            print("even \\(total)", factor)
+        }
+        return Double(total) * factor
+    }
+
+    static func == (a: Item%(i)d, b: Item%(i)d) -> Bool { a.count == b.count }
+}
+
+""",
+    "c": """/* Function group %(i)d: structs, loops and calls. */
+typedef struct item_%(i)d {
+    int count;
+    const char *name;
+    double values[4];
+} item_%(i)d_t;
+
+static double item_%(i)d_scaled(const item_%(i)d_t *item, double factor) {
+    // Returns the scaled sum, or -1 for a bad factor.
+    if (item == NULL || factor <= 0.5) {
+        return -1.0;
+    }
+    double total = 0;
+    for (int k = 0; k < 4; k++) {
+        total += item->values[k] * item->count;
+    }
+    printf("item %%s: %%f\\n", item->name, total);
+    return total * factor + 0x%(i)x;
+}
+
+""",
+    "js": """// Module part %(i)d: a class with methods and closures.
+export class Item%(i)d extends Base {
+  constructor(count) {
+    super();
+    this.count = count ?? %(i)d;
+    this.name = `item-${count}`;
+    this.values = [1, 2, 3];
+  }
+
+  async scaled(factor) {
+    if (factor <= 0.5 || !this.name.startsWith("item")) {
+      return null;
+    }
+    const total = this.values.reduce((a, b) => a + b, 0) * this.count;
+    return await Promise.resolve(total * factor / 1e3);
+  }
+}
+
+""",
+}
+
+
+def source_fixture(path, size, lang):
+    """About `size` bytes of `lang` source made of numbered copies of a template (valid syntax)."""
+    template = SOURCE_TEMPLATES[lang]
+    with open(path, "wb", buffering=8 * MB) as f:
+        written, i = 0, 0
+        while written < size:
+            chunk = (template % {"i": i}).encode()
+            f.write(chunk)
+            written += len(chunk)
+            i += 1
+
+
 def main():
     out = sys.argv[1]
     force = "--force" in sys.argv
@@ -209,10 +291,14 @@ def main():
              ("text-2g.txt", 2 * GB, lambda p, n: concat_fixture(p, n, log)),
              ("minified-100m.js", 100 * MB, minified_js_fixture),
              ("utf16le-256m.txt", 256 * MB, lambda p, n: utf16_fixture(p, n, log))]
-    for name, size, fn in specs:
+    # Highlighting (Phase 6): 10 MB source files; sizes are approximate (whole template copies).
+    sources = [("source-10m.%s" % lang, 10 * MB, lambda p, n, lang=lang: source_fixture(p, n, lang))
+               for lang in ("swift", "c", "js")]
+    for name, size, fn in specs + sources:
         path = os.path.join(out, name)
-        # Within 1 byte: the UTF-16 fixture is cut to an even length.
-        if not force and os.path.exists(path) and abs(os.path.getsize(path) - size) <= 1:
+        # Within 1 byte (the UTF-16 fixture is cut to an even length); sources within 4 KB.
+        slack = 4096 if name.startswith("source-") else 1
+        if not force and os.path.exists(path) and abs(os.path.getsize(path) - size) <= slack:
             print("ok   %s" % path)
             continue
         print("gen  %s (%d MB)..." % (path, size // MB), flush=True)

@@ -42,22 +42,68 @@ final class EditorView: NSView {
         let minimapText: UInt32
         let minimapBox: UInt32
         let minimapMark: UInt32
+        /// Text color per `HighlightKind` (raw value), and the minimap's (translucent) versions.
+        let syntax: [UInt32]
+        let minimapSyntax: [UInt32]
 
         var backgroundPacked: UInt32 { packColor(background.red, background.green, background.blue) }
 
-        static func current(dark: Bool) -> Theme {
-            dark ? Theme(background: MTLClearColor(red: 0.118, green: 0.118, blue: 0.133, alpha: 1),
-                         text: packColor(0.86, 0.86, 0.86), selection: packColor(0.25, 0.36, 0.56),
+        static func current(dark: Bool) -> Theme { dark ? darkTheme : lightTheme }
+
+        private static let darkTheme = make(dark: true)
+        private static let lightTheme = make(dark: false)
+
+        /// Syntax colors (PLAN 3.7), indexed by `HighlightKind`. Plain uses the text color.
+        private static func syntaxColors(dark: Bool, text: UInt32, alpha: Double) -> [UInt32] {
+            typealias RGB = (Double, Double, Double)
+            let table: [HighlightKind: (dark: RGB, light: RGB)] = [
+                .comment: ((0.50, 0.56, 0.52), (0.42, 0.47, 0.44)),
+                .keyword: ((0.99, 0.37, 0.64), (0.61, 0.14, 0.58)),
+                .string: ((0.99, 0.49, 0.42), (0.77, 0.10, 0.09)),
+                .stringSpecial: ((0.92, 0.67, 0.36), (0.65, 0.35, 0.00)),
+                .number: ((0.85, 0.79, 0.49), (0.11, 0.00, 0.81)),
+                .constant: ((0.85, 0.79, 0.49), (0.11, 0.00, 0.81)),
+                .builtin: ((0.72, 0.58, 0.96), (0.42, 0.21, 0.66)),
+                .function: ((0.40, 0.80, 0.83), (0.20, 0.43, 0.45)),
+                .type: ((0.45, 0.87, 0.75), (0.11, 0.43, 0.55)),
+                .property: ((0.58, 0.77, 0.96), (0.25, 0.32, 0.62)),
+                .attribute: ((0.86, 0.64, 0.42), (0.51, 0.37, 0.00)),
+                .tag: ((0.99, 0.37, 0.64), (0.61, 0.14, 0.58)),
+                .operator: ((0.80, 0.80, 0.82), (0.25, 0.25, 0.28)),
+                .punctuation: ((0.66, 0.66, 0.69), (0.38, 0.38, 0.41)),
+                .label: ((0.85, 0.79, 0.49), (0.45, 0.33, 0.00)),
+                .heading: ((0.58, 0.77, 0.96), (0.11, 0.36, 0.70)),
+                .emphasis: ((0.88, 0.70, 0.90), (0.45, 0.20, 0.55)),
+                .strong: ((1.00, 0.85, 0.55), (0.55, 0.30, 0.00)),
+                .link: ((0.42, 0.64, 1.00), (0.00, 0.38, 0.85)),
+                .code: ((0.99, 0.49, 0.42), (0.77, 0.10, 0.09)),
+            ]
+            return HighlightKind.allCases.map { k in
+                guard let c = table[k] else { return text }
+                let (r, g, b) = dark ? c.dark : c.light
+                return packColor(r, g, b, alpha)
+            }
+        }
+
+        private static func make(dark: Bool) -> Theme {
+            let text = dark ? packColor(0.86, 0.86, 0.86) : packColor(0.12, 0.12, 0.14)
+            let minimapText = dark ? packColor(0.86, 0.86, 0.86, 0.45) : packColor(0.12, 0.12, 0.14, 0.4)
+            let syntax = syntaxColors(dark: dark, text: text, alpha: 1)
+            let minimapSyntax = syntaxColors(dark: dark, text: minimapText, alpha: dark ? 0.6 : 0.55)
+            return dark ? Theme(background: MTLClearColor(red: 0.118, green: 0.118, blue: 0.133, alpha: 1),
+                         text: text, selection: packColor(0.25, 0.36, 0.56),
                          currentLine: packColor(1, 1, 1, 0.05), marked: packColor(0.86, 0.86, 0.86, 0.8),
                          match: packColor(0.85, 0.65, 0.15, 0.35), caret: CGColor(gray: 1, alpha: 1),
-                         caretQuad: packColor(1, 1, 1), minimapText: packColor(0.86, 0.86, 0.86, 0.45),
-                         minimapBox: packColor(1, 1, 1, 0.08), minimapMark: packColor(0.95, 0.75, 0.2, 0.9))
+                         caretQuad: packColor(1, 1, 1), minimapText: minimapText,
+                         minimapBox: packColor(1, 1, 1, 0.08), minimapMark: packColor(0.95, 0.75, 0.2, 0.9),
+                         syntax: syntax, minimapSyntax: minimapSyntax)
                  : Theme(background: MTLClearColor(red: 1, green: 1, blue: 1, alpha: 1),
-                         text: packColor(0.12, 0.12, 0.14), selection: packColor(0.70, 0.83, 1.0),
+                         text: text, selection: packColor(0.70, 0.83, 1.0),
                          currentLine: packColor(0, 0, 0, 0.04), marked: packColor(0.12, 0.12, 0.14, 0.8),
                          match: packColor(1.0, 0.85, 0.2, 0.45), caret: CGColor(gray: 0, alpha: 1),
-                         caretQuad: packColor(0, 0, 0), minimapText: packColor(0.12, 0.12, 0.14, 0.4),
-                         minimapBox: packColor(0, 0, 0, 0.07), minimapMark: packColor(0.9, 0.6, 0.0, 0.9))
+                         caretQuad: packColor(0, 0, 0), minimapText: minimapText,
+                         minimapBox: packColor(0, 0, 0, 0.07), minimapMark: packColor(0.9, 0.6, 0.0, 0.9),
+                         syntax: syntax, minimapSyntax: minimapSyntax)
         }
     }
 
@@ -105,6 +151,9 @@ final class EditorView: NSView {
     var dragMode = DragMode.text
     /// Background search of Add Next Occurrence / Select All Occurrences.
     var occurrenceTask: Task<Void, Never>?
+
+    /// Syntax highlight kinds of the visible lines (PLAN 3.7), kept across frames while text and tree are unchanged.
+    var highlights: HighlightReader?
 
     /// Search whose matches are highlighted in the visible segments (find bar).
     var findHighlight: TextSearch? { didSet { minimap.invalidate(); needsDisplay = true } }
@@ -159,6 +208,13 @@ final class EditorView: NSView {
         addSubview(scroller)
 
         document.onChange = { [weak self] in self?.documentChanged() }
+        document.onHighlightUpdate = { [weak self] in self?.highlightUpdated() }
+    }
+
+    /// A background parse landed: repaint with the new tree.
+    private func highlightUpdated() {
+        minimap.invalidate()
+        needsDisplay = true
     }
 
     /// Per-tab view state, kept by the window while another tab is shown.
@@ -178,10 +234,15 @@ final class EditorView: NSView {
         }
         if doc !== document {
             document.onChange = nil
+            document.onHighlightUpdate = nil
+            document.noteInactive()
             shaper.purge()
         }
         document = doc
+        doc.noteActive()
         doc.onChange = { [weak self] in self?.documentChanged() }
+        doc.onHighlightUpdate = { [weak self] in self?.highlightUpdated() }
+        highlights = nil
         cachedInputWindow = nil
         goalX = nil
         anchor = min(state.anchor, tree.byteCount)
@@ -342,7 +403,7 @@ final class EditorView: NSView {
 
     // MARK: Frame building
 
-    private func buildQuads(theme: Theme) -> [Quad] {
+    func buildQuads(theme: Theme) -> [Quad] {
         let atlas = renderer.atlas
         for _ in 0..<2 {
             let generation = atlas.generation
@@ -394,8 +455,13 @@ final class EditorView: NSView {
         let atlas = renderer.atlas
         let fonts = shaper.fonts, colorFonts = shaper.fontIsColor
         let minX = Float(scrollX - style.advance * 4), maxX = Float(scrollX + textWidth + style.advance)
+        let reader = highlightReader()
+        if let reader, let first = rows.first, let last = rows.last { reader.prepare(first.lineStart..<last.lineEnd) }
+        let palette = theme.syntax
         for r in rows {
             let baseline = Float(((r.y + style.baseline) * sc).rounded())
+            // Kinds of this line (nil: no highlighting, or a line over the 10 KB limit).
+            let lineKinds = reader?.kinds(line: r.lineStart, end: r.lineEnd)
             for seg in r.segments {
                 let shaped = seg.shaped
                 let segX = Float(seg.x)
@@ -410,8 +476,15 @@ final class EditorView: NSView {
                     let e = atlas.entry(.init(font: g.font, glyph: g.glyph, phase: phase, scale: s), font: fonts[Int(g.font)],
                                         isColorFont: colorFonts[Int(g.font)], scale: sc)
                     if e.isEmpty { continue }
+                    var color = theme.text
+                    if e.isColor {
+                        color = packColor(1, 1, 1)
+                    } else if let lineKinds {
+                        let b = seg.range.lowerBound - r.lineStart + Int(g.byte)
+                        if b < lineKinds.count { color = palette[Int(lineKinds[lineKinds.startIndex + b].rawValue)] }
+                    }
                     quads.append(Quad(rect: SIMD4(ix + e.left, baseline - e.top, e.width, e.height), uv: e.uv,
-                                      color: e.isColor ? packColor(1, 1, 1) : theme.text, kind: e.isColor ? 2 : 1))
+                                      color: color, kind: e.isColor ? 2 : 1))
                 }
             }
         }
@@ -422,6 +495,14 @@ final class EditorView: NSView {
             minimap.appendQuads(self, theme: theme, into: &quads)
         }
         return quads
+    }
+
+    /// The highlight reader for this frame: the document's highlighter brought up to the current text.
+    func highlightReader() -> HighlightReader? {
+        guard let h = document.highlighter else { highlights = nil; return nil }
+        h.update(tree)
+        if highlights?.highlighter !== h || highlights?.generation != h.generation { highlights = HighlightReader(h) }
+        return highlights
     }
 
     private func appendRangeQuads(_ range: Range<Int>, color: UInt32, underline: Bool, into quads: inout [Quad]) {
@@ -719,5 +800,6 @@ final class EditorView: NSView {
     func purgeCaches() {
         shaper.purge()
         minimap.invalidate()
+        highlights = nil
     }
 }

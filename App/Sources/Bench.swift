@@ -24,9 +24,12 @@ final class Bench {
     }
 
     private let screenLocked: Bool
+    /// Keeps App Nap from throttling the app (and its background parses) while it measures unattended.
+    private var activity: NSObjectProtocol?
 
     func start() {
         started = true
+        activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .latencyCritical], reason: "Benchmark")
         busy = true
         let t0 = Perf.now()
         Report.emit("config", ["screenLocked": screenLocked, "renderTarget": EditorView.renderOffscreen ? "offscreen" : "layer",
@@ -130,6 +133,14 @@ final class Bench {
                     DispatchQueue.main.asyncAfter(deadline: .now() + Bench.settle) {
                         fields["footprintMB"] = Bench.mb(MemoryStats.physFootprint())
                         Report.emit("file", fields)
+                        // Phase 6: highlighted files (PLAN 8, Syntax highlighting exit criteria).
+                        if doc.highlighter != nil {
+                            return self.measureHighlight(doc, view) { h in
+                                Report.emit("highlight", h)
+                                self.busy = false
+                                self.next()
+                            }
+                        }
                         // Phase 4 measurements on the log fixture only (PLAN 6, Power editing exit criteria).
                         guard doc.displayName.hasSuffix(".log") else { self.busy = false; return self.next() }
                         self.power(doc, view) { power in

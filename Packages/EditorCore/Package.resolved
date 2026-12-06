@@ -1,0 +1,15 @@
+{
+  "originHash" : "708fcc62387295200c53298e41b70d532ebe1a3f6ec3ae19f513dc0018856859",
+  "pins" : [
+    {
+      "identity" : "tree-sitter",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/tree-sitter/tree-sitter",
+      "state" : {
+        "revision" : "d97971e24500218865c05ed1febdee2acf41bae1",
+        "version" : "0.26.13"
+      }
+    }
+  ],
+  "version" : 3
+}

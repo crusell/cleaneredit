@@ -1,0 +1,9 @@
+# Settings
+name: CleanerEdit
+version: 1.5
+enabled: true
+list:
+  - one
+  - "two"
+anchor: &base
+  key: value

@@ -103,6 +103,15 @@ enum MainMenu {
         view.addItem(withTitle: "Show Sidebar", action: #selector(MainWindowController.toggleSidebar(_:)),
                      keyEquivalent: "s").keyEquivalentModifierMask = [.command, .control]
         view.addItem(withTitle: "Show Minimap", action: #selector(MainWindowController.toggleMinimap(_:)), keyEquivalent: "")
+        // Syntax (PLAN 3.7): Automatic follows detection; tags are -2 Automatic, -1 Plain Text, else the language.
+        let syntax = NSMenu(title: "Syntax")
+        syntax.addItem(withTitle: "Automatic", action: #selector(MainWindowController.setSyntax(_:)), keyEquivalent: "").tag = -2
+        syntax.addItem(withTitle: "Plain Text", action: #selector(MainWindowController.setSyntax(_:)), keyEquivalent: "").tag = -1
+        syntax.addItem(.separator())
+        for (i, l) in SyntaxLanguage.allCases.enumerated() {
+            syntax.addItem(withTitle: l.displayName, action: #selector(MainWindowController.setSyntax(_:)), keyEquivalent: "").tag = i
+        }
+        view.addItem(withTitle: "Syntax", action: nil, keyEquivalent: "").submenu = syntax
         add(view, title: "View", to: main)
 
         let go = NSMenu(title: "Go")

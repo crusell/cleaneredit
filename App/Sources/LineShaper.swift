@@ -37,6 +37,8 @@ final class ShapedLine {
         let font: UInt16
         let glyph: CGGlyph
         let x: Float
+        /// Segment-relative byte offset of the character the glyph draws (syntax colors).
+        let byte: UInt32
     }
 
     let line: CTLine
@@ -135,9 +137,14 @@ final class LineShaper {
             let fi = index(of: font)
             var ids = [CGGlyph](repeating: 0, count: n)
             var pos = [CGPoint](repeating: .zero, count: n)
+            var chars = [CFIndex](repeating: 0, count: n)
             CTRunGetGlyphs(run, CFRange(location: 0, length: n), &ids)
             CTRunGetPositions(run, CFRange(location: 0, length: n), &pos)
-            for k in 0..<n { glyphs.append(.init(font: fi, glyph: ids[k], x: Float(pos[k].x))) }
+            CTRunGetStringIndices(run, CFRange(location: 0, length: n), &chars)
+            for k in 0..<n {
+                glyphs.append(.init(font: fi, glyph: ids[k], x: Float(pos[k].x),
+                                    byte: UInt32(window.byteOffset(forUTF16: chars[k]))))
+            }
         }
         let width = CTLineGetTypographicBounds(line, nil, nil, nil)
         let shaped = ShapedLine(line: line, glyphs: glyphs, width: width, window: window)
