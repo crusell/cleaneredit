@@ -542,3 +542,6 @@ extension EditorView: @MainActor NSTextInputClient {
     override func becomeFirstResponder() -> Bool { needsDisplay = true; return true }
     override func resignFirstResponder() -> Bool { needsDisplay = true; return true }
 }
+
+/// Lets the command palette validate editor commands as the menu does (`validateMenuItem` above).
+extension EditorView: NSMenuItemValidation {}

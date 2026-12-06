@@ -214,6 +214,7 @@ final class Document {
         for t in indexTasks { t.cancel() }
         loadTask?.cancel()
         replaceTask?.cancel()
+        replaceTimer?.invalidate()
         progressTimer?.invalidate()
         if presenting { NSFileCoordinator.removeFilePresenter(presenter) }
         presenting = false
@@ -403,6 +404,8 @@ final class Document {
     /// Fraction done while Replace All runs in the background; the document is read-only meanwhile.
     private(set) var replaceProgress: Double?
     private var replaceTask: Task<Void, Never>?
+    /// Polls `replaceFraction` at 10 Hz only while Replace All runs (no timers when idle, PLAN 3.12).
+    private var replaceTimer: Timer?
     private let replaceFraction = SharedFraction()
     private var replaceDone: ((Result<Int, Error>?) -> Void)?
 
@@ -437,9 +440,14 @@ final class Document {
                 done?(r)
             }
         }
-        startProgressTimer { [weak self] in
-            guard let self, self.replaceProgress != nil else { return }
-            self.replaceProgress = self.replaceFraction.value
+        // Its own timer: a reload can start (and finish) while this runs, and must keep its progress timer.
+        replaceTimer?.invalidate()
+        replaceTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.replaceProgress != nil else { return }
+                self.replaceProgress = self.replaceFraction.value
+                self.onStateChange?()
+            }
         }
         onStateChange?()
     }
@@ -447,8 +455,8 @@ final class Document {
     func cancelReplaceAll() { replaceTask?.cancel() }
 
     private func finishReplace(_ result: Result<ReplaceAllResult?, Error>, _ tree: PieceTree) -> Result<Int, Error>? {
-        progressTimer?.invalidate()
-        progressTimer = nil
+        replaceTimer?.invalidate()
+        replaceTimer = nil
         replaceTask = nil
         replaceProgress = nil
         defer { onStateChange?() }
@@ -476,17 +484,6 @@ final class Document {
             buffer.replaceAll(with: newTree, name: "Replace All", selectionAfter: Selection(caret: min(head, newTree.byteCount)))
             onChange?()
             return .success(count)
-        }
-    }
-
-    /// Polls background progress at 10 Hz only while it runs (no timers when idle, PLAN 3.12).
-    private func startProgressTimer(_ tick: @escaping @MainActor () -> Void) {
-        progressTimer?.invalidate()
-        progressTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated {
-                tick()
-                self?.onStateChange?()
-            }
         }
     }
 

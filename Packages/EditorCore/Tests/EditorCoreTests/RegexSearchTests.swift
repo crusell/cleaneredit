@@ -205,6 +205,18 @@ func tinySearch(_ pattern: String, regex: Bool = true, caseSensitive: Bool = tru
         }
     }
 
+    /// A match from an earlier chunk that swallows the last chunk still leaves the empty match at the end.
+    @Test func rewriteKeepsEmptyMatchAtEndAfterSwallowedChunk() async throws {
+        let tree = fragmentedTree(Array("b".utf8) + [UInt8](repeating: 97, count: 40))
+        let s = try tinySearch("a*")
+        let template = ReplacementTemplate(regex: "-")
+        let edits = try await s.replaceAll(in: tree, with: template, outputDirectory: nil, workers: 3)
+        let streamed = try await s.replaceAll(in: tree, with: template, maxEdits: 0, outputDirectory: nil, workers: 3)
+        let a = try apply(edits, to: tree), b = try apply(streamed, to: tree)
+        #expect(string(a) == "-b--")
+        #expect(string(b) == string(a))
+    }
+
     @Test func largeRewriteGoesToFile() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).path
         try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)

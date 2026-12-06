@@ -44,6 +44,9 @@ public final class TextSearch: @unchecked Sendable {
     /// Highlighting runs on the main thread per frame: a tight match limit keeps a pathological pattern from
     /// stalling it (the find bar's own search reports "too expensive" with the normal limit).
     static let highlightMatchLimit: UInt32 = 50_000
+    /// Highlighting also stops growing a window early: the match limit does not bound a simple repeat such as
+    /// `[^"]*`, which would otherwise grow every visible segment's window to `maxOverlap` on each frame.
+    static let highlightMaxOverlap = 16 << 10
 
     /// Nil for an empty pattern. Throws for an invalid regex.
     public convenience init?(_ query: SearchQuery) throws(PCRE2Regex.Error) {
@@ -92,7 +95,7 @@ public final class TextSearch: @unchecked Sendable {
     /// the window's document offset, for group expansion. Returns false if stopped by `body` or `isCancelled`.
     @discardableResult
     public func scan(_ tree: PieceTree, starts: Range<Int>, context ctx: Context, overlap: Int? = nil,
-                     isCancelled: () -> Bool = { false },
+                     maxOverlap: Int? = nil, isCancelled: () -> Bool = { false },
                      _ body: (Range<Int>, UnsafeRawBufferPointer, Int) -> Bool) throws(PCRE2Regex.Error) -> Bool {
         let docEnd = tree.byteCount
         let r = starts.clamped(to: 0..<docEnd)
@@ -113,14 +116,15 @@ public final class TextSearch: @unchecked Sendable {
             return !stopped
         case .regex(let re):
             return try scanRegex(tree, r, starts.upperBound >= docEnd, re, ctx.matcher!,
-                                 &ctx.scratch, overlap ?? self.overlap, isCancelled, body)
+                                 &ctx.scratch, overlap ?? self.overlap, maxOverlap ?? self.maxOverlap, isCancelled, body)
         }
     }
 
     private enum WindowOutcome { case done, grow, stop }
 
     private func scanRegex(_ tree: PieceTree, _ starts: Range<Int>, _ includeEnd: Bool, _ re: PCRE2Regex,
-                           _ m: PCRE2Matcher, _ scratch: inout [UInt8], _ overlap: Int, _ isCancelled: () -> Bool,
+                           _ m: PCRE2Matcher, _ scratch: inout [UInt8], _ overlap: Int, _ maxOverlap: Int,
+                           _ isCancelled: () -> Bool,
                            _ body: (Range<Int>, UnsafeRawBufferPointer, Int) -> Bool) throws(PCRE2Regex.Error) -> Bool {
         let docEnd = tree.byteCount
         // Exclusive bound on match starts; an empty match at the very end counts when the range reaches it.
@@ -269,15 +273,18 @@ public final class TextSearch: @unchecked Sendable {
                       _ isCancelled: () -> Bool) throws(PCRE2Regex.Error) -> Range<Int>? {
         var size = 1 << 16
         var start = upper
-        let bound = upper == tree.byteCount ? upper + 1 : upper
+        // Each window scans only the starts not scanned yet, so a far (or no) match costs one pass, not a quadratic
+        // number of rescans.
+        var end = upper == tree.byteCount ? upper + 1 : upper
         repeat {
             start = max(lower, start - size)
             var found: Range<Int>?
-            try scan(tree, starts: start..<bound, context: ctx, isCancelled: isCancelled) { r, _, _ in
+            try scan(tree, starts: start..<end, context: ctx, isCancelled: isCancelled) { r, _, _ in
                 if r.upperBound <= upper { found = r }
                 return true
             }
             if let found { return found }
+            end = start
             size = min(size * 4, segment)
         } while start > lower && !isCancelled()
         return nil
@@ -292,7 +299,7 @@ public final class TextSearch: @unchecked Sendable {
         do {
             for r in ranges {
                 var ms: [Range<Int>] = []
-                try scan(tree, starts: r, context: ctx, overlap: 256) { m, _, _ in
+                try scan(tree, starts: r, context: ctx, overlap: 256, maxOverlap: Self.highlightMaxOverlap) { m, _, _ in
                     ms.append(m)
                     return ms.count < limit
                 }

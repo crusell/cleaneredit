@@ -210,6 +210,19 @@ final class FindReplacePaletteTests: XCTestCase {
         XCTAssertEqual(text(doc), "<1> id=22 x=3 id=333")
     }
 
+    /// Replace leaves a caret right before the next match: Find Next must not step over it.
+    func testReplaceDoesNotSkipAdjacentMatch() throws {
+        let doc = try open("adj.txt", "aaaa")
+        search("a", regex: false)
+        wait { doc.buffer.selection.range == 0..<1 }
+        wc.showFindAndReplace(nil)
+        wc.findBar.replaceField.stringValue = "b"
+        wc.replace(nil)
+        XCTAssertEqual(text(doc), "baaa")
+        wait { doc.buffer.selection.range == 1..<2 }
+        XCTAssertEqual(doc.buffer.selection.range, 1..<2)
+    }
+
     func testInvalidAndPathologicalPatternsAreReported() throws {
         _ = try open("p.txt", String(repeating: String(repeating: "a", count: 40) + "!\n", count: 2000))
         search("(a", regex: true)

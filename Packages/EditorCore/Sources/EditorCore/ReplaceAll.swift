@@ -142,7 +142,9 @@ extension TextSearch {
                 var r = r
                 let hi = Self.chunkEnd(starts, i, tree)
                 if prevEnd > starts[i] {
-                    if prevEnd >= hi { return true }          // swallowed whole by the previous chunk's last match
+                    // Swallowed whole by the previous chunk's last match; the last chunk still gets an empty
+                    // match at the document end (as in the piece-edit path and the count).
+                    if prevEnd >= hi && hi < tree.byteCount { return true }
                     guard let fixed = try self.transformChunk(tree, from: prevEnd, to: hi, template, ctx: ctx) else { return false }
                     r = fixed
                 }

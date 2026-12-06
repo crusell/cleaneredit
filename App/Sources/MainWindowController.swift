@@ -629,12 +629,16 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     func find(forward: Bool, incremental: Bool = false) {
         guard let search = currentSearch, let doc = activeDocument else { return }
         let tree = doc.tree, version = doc.buffer.version, sel = doc.buffer.selection.range
-        let from = incremental || !forward ? sel.lowerBound : (sel.isEmpty ? sel.upperBound + 1 : sel.upperBound)
+        let from = incremental || !forward ? sel.lowerBound : sel.upperBound
         findTask?.cancel()
         findTask = Task.detached(priority: .userInitiated) { [weak self] in
             let result = Result { () throws -> Range<Int>? in
-                forward ? try search.next(in: tree, from: min(from, tree.byteCount), isCancelled: { Task.isCancelled })
-                        : try search.previous(in: tree, before: from, isCancelled: { Task.isCancelled })
+                guard forward else { return try search.previous(in: tree, before: from, isCancelled: { Task.isCancelled }) }
+                let n = tree.byteCount
+                let r = try search.next(in: tree, from: min(from, n), isCancelled: { Task.isCancelled })
+                // Step past an empty match at the caret (the one found last time), not past a match starting there.
+                guard !incremental, let r, r.isEmpty, r == sel else { return r }
+                return try search.next(in: tree, from: from < n ? from + 1 : 0, isCancelled: { Task.isCancelled })
             }
             await MainActor.run {
                 guard let self, !Task.isCancelled, doc === self.activeDocument, doc.buffer.version == version else { return }
@@ -680,9 +684,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
 
     /// Replace All (PLAN 3.8): in the background, one undo step; the document is read-only until it finishes.
     @objc func replaceAll(_ sender: Any?) {
+        // Pressed again while it runs: cancel.
+        if let doc = activeDocument, doc.replaceProgress != nil { return doc.cancelReplaceAll() }
         guard let search = currentSearch, let doc = activeDocument else { return }
         guard doc.isEditable else { return NSSound.beep() }
         countTask?.cancel()
+        countGeneration += 1                   // drops "N+ matches" updates the cancelled count already queued
         findBar.countLabel.stringValue = "Replacing…"
         doc.replaceAll(search, with: replacementTemplate) { [weak self, weak doc] result in
             guard let self else { return }
@@ -788,6 +795,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         case .menu(let m):
             closePalette()
             guard let action = m.action else { return }
+            // Validate like the menu would, with the object that will handle it: a disabled command (Save while
+            // loading) must not run.
+            var responder = window?.firstResponder
+            while let r = responder, !r.responds(to: action) { responder = r.nextResponder }
+            let handler: Any? = m.target ?? responder ?? NSApp.target(forAction: action, to: nil, from: m)
+            if let v = handler as? NSMenuItemValidation, !v.validateMenuItem(m) { return NSSound.beep() }
             // Through this window's responder chain first: it need not be the key window.
             if m.target == nil, window?.firstResponder?.tryToPerform(action, with: m) == true { return }
             if !NSApp.sendAction(action, to: m.target, from: m) { NSSound.beep() }

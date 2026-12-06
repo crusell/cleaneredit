@@ -70,7 +70,7 @@ final class FindBar: NSView, NSSearchFieldDelegate {
             b.action = action
         }
         replaceButton.toolTip = "Replace the selected match and find the next one"
-        replaceAllButton.toolTip = "Replace All (one undo step)"
+        replaceAllButton.toolTip = "Replace All (one undo step; press again to cancel)"
         replaceButton.isHidden = true
         replaceAllButton.isHidden = true
 
