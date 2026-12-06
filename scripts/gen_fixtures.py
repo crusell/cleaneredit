@@ -282,6 +282,52 @@ def source_fixture(path, size, lang):
             i += 1
 
 
+MARKDOWN_SECTION = """## Section %(i)d
+
+Paragraph %(i)d with *emphasis*, **strong text**, `inline code` and a [link](https://example.com/%(i)d).
+It continues on a second line so the paragraph wraps, with ~~strikethrough~~ and an autolink www.example.org.
+
+- bullet one
+- bullet two with **bold**
+  - nested item
+- [x] done task
+- [ ] open task
+
+1. first
+2. second
+3. third
+
+> A block quote for section %(i)d,
+> on two lines.
+
+```swift
+func section%(i)d() -> Int {
+    return %(i)d * 2
+}
+```
+
+| Column A | Column B | Column C |
+|----------|:--------:|---------:|
+| a%(i)d | b%(i)d | c%(i)d |
+| 1 | 2 | 3 |
+
+![figure %(i)d](img/figure-%(i)d.png)
+
+"""
+
+
+def markdown_fixture(path, size):
+    """About `size` bytes of Markdown: numbered sections with the common block and inline kinds."""
+    with open(path, "wb") as f:
+        f.write(b"# Markdown fixture\n\n")
+        written, i = 0, 0
+        while written < size:
+            chunk = (MARKDOWN_SECTION % {"i": i}).encode()
+            f.write(chunk)
+            written += len(chunk)
+            i += 1
+
+
 def main():
     out = sys.argv[1]
     force = "--force" in sys.argv
@@ -294,10 +340,12 @@ def main():
     # Highlighting (Phase 6): 10 MB source files; sizes are approximate (whole template copies).
     sources = [("source-10m.%s" % lang, 10 * MB, lambda p, n, lang=lang: source_fixture(p, n, lang))
                for lang in ("swift", "c", "js")]
-    for name, size, fn in specs + sources:
+    # Markdown preview (Phase 7): 1 MB.
+    markdown = [("markdown-1m.md", MB, markdown_fixture)]
+    for name, size, fn in specs + sources + markdown:
         path = os.path.join(out, name)
         # Within 1 byte (the UTF-16 fixture is cut to an even length); sources within 4 KB.
-        slack = 4096 if name.startswith("source-") else 1
+        slack = 4096 if name.startswith(("source-", "markdown-")) else 1
         if not force and os.path.exists(path) and abs(os.path.getsize(path) - size) <= slack:
             print("ok   %s" % path)
             continue

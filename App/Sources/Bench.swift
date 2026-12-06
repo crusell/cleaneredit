@@ -137,8 +137,13 @@ final class Bench {
                         if doc.highlighter != nil {
                             return self.measureHighlight(doc, view) { h in
                                 Report.emit("highlight", h)
-                                self.busy = false
-                                self.next()
+                                // Phase 7: Markdown preview (PLAN 8, Markdown exit criteria).
+                                guard doc.syntax == .markdown else { self.busy = false; return self.next() }
+                                self.measureMarkdown(doc, view) { m in
+                                    Report.emit("markdown", m)
+                                    self.busy = false
+                                    self.next()
+                                }
                             }
                         }
                         // Phase 4 measurements on the log fixture only (PLAN 6, Power editing exit criteria).
@@ -391,7 +396,7 @@ final class Bench {
 
 /// Longest gap between main-thread timer firings (5 ms period) while it runs: how long the UI could not respond.
 @MainActor
-private final class StallProbe {
+final class StallProbe {
     private var timer: Timer?
     private var last = Perf.now()
     private var maxGap = 0.0

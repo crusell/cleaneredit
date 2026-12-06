@@ -43,6 +43,8 @@ targets:
         product: EditorCore
       - package: EditorCore
         product: SessionCore
+      - package: EditorCore
+        product: MarkdownCore
       - package: Sparkle
     settings:
       base:

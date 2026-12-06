@@ -195,11 +195,18 @@ extension EditorView: @MainActor NSTextInputClient {
     private static let noRange = NSRange(location: NSNotFound, length: 0)
 
     override func insertNewline(_ sender: Any?) {
+        if markdownNewline() { return }
         replaceSelection(with: document.newlineStyle.bytes, kind: .typing)
     }
     override func insertLineBreak(_ sender: Any?) { insertNewline(sender) }
     override func insertNewlineIgnoringFieldEditor(_ sender: Any?) { insertNewline(sender) }
-    override func insertTab(_ sender: Any?) { insertText("\t", replacementRange: Self.noRange) }
+    override func insertTab(_ sender: Any?) {
+        if markdownIndent(outdent: false) { return }
+        insertText("\t", replacementRange: Self.noRange)
+    }
+    override func insertBacktab(_ sender: Any?) {
+        if !markdownIndent(outdent: true) { NSSound.beep() }
+    }
     override func insertTabIgnoringFieldEditor(_ sender: Any?) { insertTab(sender) }
     override func deleteBackward(_ sender: Any?) { guard canEdit() else { return }; buffer.deleteBackward(); textChanged() }
     override func deleteBackwardByDecomposingPreviousCharacter(_ sender: Any?) { deleteBackward(sender) }
@@ -365,6 +372,7 @@ extension EditorView: @MainActor NSTextInputClient {
     /// cursors and as many pasted lines, each cursor gets one line.
     @objc func paste(_ sender: Any?) {
         guard let s = NSPasteboard.general.string(forType: .string) else { return }
+        if markdownPasteLink(s) { return }
         let bytes = Array(s.utf8).normalizingLineEndings(to: document.newlineStyle)
         let n = buffer.selections.count
         if n > 1 {
@@ -399,6 +407,8 @@ extension EditorView: @MainActor NSTextInputClient {
             return buffer.tree.byteCount > 0
         case #selector(paste(_:)):
             return document.isEditable && NSPasteboard.general.availableType(from: [.string]) != nil
+        case let a? where Self.markdownActions.contains(a):
+            return isMarkdown && document.isEditable
         default:
             return true
         }

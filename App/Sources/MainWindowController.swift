@@ -162,6 +162,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     var onReplaceInFilesDone: ((Int, [String]) -> Void)?
     /// Tests: Replace in files without the confirmation alert.
     var replaceWithoutAsking = false
+    /// Markdown preview pane (PLAN 6), right of the editor; nil while closed.
+    var preview: MarkdownPreview?
+    /// The editor is being scrolled to follow the preview (no echo back to it).
+    var followingPreview = false
 
     var activeTab: Tab? { activeIndex.map { tabs[$0] } }
     var activeDocument: Document? { activeTab?.document }
@@ -200,7 +204,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         tabBar.onClose = { [weak self] i in self?.closeTab(at: i) }
         tabBar.onMove = { [weak self] from, to in self?.moveTab(from: from, to: to) }
         editorView.onStateChange = { [weak self] in self?.editorStateChanged() }
-        editorView.onViewportChange = { [weak self] in self?.session?.noteChange() }
+        editorView.onViewportChange = { [weak self] in
+            self?.session?.noteChange()
+            self?.editorViewportChanged()
+        }
         findBar.onChange = { [weak self] in self?.searchChanged() }
         findBar.onFind = { [weak self] forward in self?.find(forward: forward) }
         findBar.onClose = { [weak self] in self?.closeFindBar(nil) }
@@ -252,7 +259,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             top -= findBar.height
         }
         statusBar.frame = NSRect(x: x, y: 0, width: width, height: StatusBarView.height)
-        editorView.frame = NSRect(x: x, y: StatusBarView.height, width: width, height: max(0, top - StatusBarView.height))
+        var editorWidth = width
+        if let p = preview {
+            editorWidth = (width / 2).rounded()
+            p.frame = NSRect(x: x + editorWidth + 1, y: StatusBarView.height, width: max(0, width - editorWidth - 1),
+                             height: max(0, top - StatusBarView.height))
+        }
+        editorView.frame = NSRect(x: x, y: StatusBarView.height, width: editorWidth, height: max(0, top - StatusBarView.height))
         if let r = activeTab?.findResults {
             r.frame = NSRect(x: x, y: StatusBarView.height, width: width, height: max(0, resultsTop - StatusBarView.height))
         }
@@ -307,6 +320,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             closeFindBar(nil)
             editorView.setDocument(placeholder, state: .init())
             showResultsView(results)
+            updatePreview()
             refresh()
             session?.flush()
             return
@@ -326,6 +340,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         if !wasLoaded { prepare(doc, tab) }
         activeIndex = i
         editorView.setDocument(doc, state: tab.viewState)
+        updatePreview()
         if isFindBarVisible { updateSearch() } else { editorView.findHighlight = nil }
         refresh()
         if window?.firstResponder !== findBar.field.currentEditor() { window?.makeFirstResponder(editorView) }
@@ -425,6 +440,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     }
 
     func windowWillClose(_ notification: Notification) {
+        closePreview()
         for tab in tabs { tab.close() }
         folder?.close()
         tabs.removeAll()
@@ -439,6 +455,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
 
     private func editorStateChanged() {
         refresh()
+        preview?.textChanged()
         if isFindBarVisible, let doc = activeDocument, doc.buffer.version != countedVersion { scheduleRecount() }
     }
 
@@ -849,6 +866,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
 
     @objc func showCommandPalette(_ sender: Any?) { openPalette("", mode: .commands) }
     @objc func goToLine(_ sender: Any?) { openPalette(":", mode: .commands) }
+    @objc func goToHeading(_ sender: Any?) { openPalette("#", mode: .commands) }
 
     func openPalette(_ text: String, mode: CommandPalette.Mode = .commands) {
         let p = palette ?? CommandPalette()
@@ -949,6 +967,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     @objc func setSyntax(_ sender: NSMenuItem) {
         guard let doc = activeDocument else { return }
         doc.syntaxOverride = Self.syntaxOverride(tag: sender.tag)
+        updatePreview()
         editorView.minimap.invalidate()
         editorView.needsDisplay = true
     }
@@ -975,6 +994,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         case #selector(toggleMinimap(_:)):
             item.state = editorView.showMinimap ? .on : .off
             return true
+        case #selector(toggleMarkdownPreview(_:)):
+            item.title = preview == nil ? "Show Markdown Preview" : "Hide Markdown Preview"
+            return preview != nil || activeDocument?.syntax == .markdown
+        case #selector(goToHeading(_:)):
+            return activeDocument != nil
         case #selector(showCommandPalette(_:)), #selector(goToLine(_:)), #selector(goToFile(_:)):
             return true
         case #selector(toggleSidebar(_:)):

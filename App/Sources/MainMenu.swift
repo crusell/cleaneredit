@@ -99,10 +99,26 @@ enum MainMenu {
         selection.addItem(withTitle: "Single Selection", action: #selector(EditorView.singleSelection(_:)), keyEquivalent: "")
         add(selection, title: "Selection", to: main)
 
+        // Markdown editing aids (PLAN 6); enabled in Markdown documents.
+        let format = NSMenu(title: "Format")
+        format.addItem(withTitle: "Bold", action: #selector(EditorView.toggleBold(_:)), keyEquivalent: "b")
+        format.addItem(withTitle: "Italic", action: #selector(EditorView.toggleItalic(_:)), keyEquivalent: "i")
+        format.addItem(withTitle: "Inline Code", action: #selector(EditorView.toggleInlineCode(_:)), keyEquivalent: "C")
+        format.addItem(withTitle: "Link", action: #selector(EditorView.toggleLink(_:)), keyEquivalent: "k")
+        format.addItem(.separator())
+        format.addItem(withTitle: "Increase Heading Level", action: #selector(EditorView.increaseHeadingLevel(_:)),
+                       keyEquivalent: "=").keyEquivalentModifierMask = [.command, .control]
+        format.addItem(withTitle: "Decrease Heading Level", action: #selector(EditorView.decreaseHeadingLevel(_:)),
+                       keyEquivalent: "-").keyEquivalentModifierMask = [.command, .control]
+        format.addItem(withTitle: "Toggle Checkbox", action: #selector(EditorView.toggleCheckbox(_:)), keyEquivalent: "X")
+        add(format, title: "Format", to: main)
+
         let view = NSMenu(title: "View")
         view.addItem(withTitle: "Show Sidebar", action: #selector(MainWindowController.toggleSidebar(_:)),
                      keyEquivalent: "s").keyEquivalentModifierMask = [.command, .control]
         view.addItem(withTitle: "Show Minimap", action: #selector(MainWindowController.toggleMinimap(_:)), keyEquivalent: "")
+        view.addItem(withTitle: "Show Markdown Preview", action: #selector(MainWindowController.toggleMarkdownPreview(_:)),
+                     keyEquivalent: "p").keyEquivalentModifierMask = [.command, .option]
         // Syntax (PLAN 3.7): Automatic follows detection; tags are -2 Automatic, -1 Plain Text, else the language.
         let syntax = NSMenu(title: "Syntax")
         syntax.addItem(withTitle: "Automatic", action: #selector(MainWindowController.setSyntax(_:)), keyEquivalent: "").tag = -2
@@ -118,6 +134,7 @@ enum MainMenu {
         go.addItem(withTitle: "Command Palette…", action: #selector(MainWindowController.showCommandPalette(_:)), keyEquivalent: "P")
         go.addItem(withTitle: "Go to File…", action: #selector(MainWindowController.goToFile(_:)), keyEquivalent: "p")
         go.addItem(withTitle: "Go to Line…", action: #selector(MainWindowController.goToLine(_:)), keyEquivalent: "l")
+        go.addItem(withTitle: "Go to Heading…", action: #selector(MainWindowController.goToHeading(_:)), keyEquivalent: "")
         add(go, title: "Go", to: main)
 
         let window = NSMenu(title: "Window")

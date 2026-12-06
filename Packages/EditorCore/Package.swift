@@ -7,12 +7,15 @@ let package = Package(
     products: [
         .library(name: "EditorCore", targets: ["EditorCore"]),
         .library(name: "SessionCore", targets: ["SessionCore"]),
+        .library(name: "MarkdownCore", targets: ["MarkdownCore"]),
     ],
     dependencies: [
         .package(path: "../../Vendor/pcre2"),
         // tree-sitter runtime (PLAN 3.7). 0.26.x is the last release line with a SwiftPM manifest.
         .package(url: "https://github.com/tree-sitter/tree-sitter", exact: "0.26.13"),
         .package(path: "../../Vendor/tree-sitter-grammars"),
+        // cmark-gfm for the Markdown preview (PLAN 6), Apple's SwiftPM-packaged fork of github/cmark-gfm.
+        .package(url: "https://github.com/swiftlang/swift-cmark", exact: "0.9.0"),
     ],
     targets: [
         .target(
@@ -32,6 +35,12 @@ let package = Package(
         .target(name: "SessionCore", dependencies: ["EditorCore"], swiftSettings: [.swiftLanguageMode(.v6)]),
         // Highlight/: one sample per language and its golden highlight file (HighlighterTests).
         .testTarget(name: "EditorCoreTests", dependencies: ["EditorCore"], resources: [.copy("Highlight")]),
+        // Markdown to HTML blocks for the preview (PLAN 6). Separate from EditorCore: only the app's preview uses it.
+        .target(name: "MarkdownCore", dependencies: [
+            .product(name: "cmark-gfm", package: "swift-cmark"),
+            .product(name: "cmark-gfm-extensions", package: "swift-cmark"),
+        ], swiftSettings: [.swiftLanguageMode(.v6)]),
+        .testTarget(name: "MarkdownCoreTests", dependencies: ["MarkdownCore"]),
         .testTarget(name: "SessionCoreTests", dependencies: ["SessionCore", "EditorCore"]),
         // Benchmarks. Skipped unless EDITORCORE_PERF=1 (scripts/test.sh --perf runs them in release).
         .testTarget(name: "EditorCorePerfTests", dependencies: [
