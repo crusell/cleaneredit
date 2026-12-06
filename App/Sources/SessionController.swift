@@ -85,6 +85,7 @@ final class SessionController {
 
     /// Set while the windows of the last session are recreated: a capture of only some of them would commit a
     /// generation without the others' snapshots, and the one after it would delete them. Captured once at the end.
+    /// Also set while a tab moves between windows (`WindowManager.holdingCaptures`).
     var isRestoring = false {
         didSet { if oldValue && !isRestoring { flush() } }
     }

@@ -59,6 +59,9 @@ final class WindowManager {
             guard let self, let wc else { return }
             self.controllers.removeAll { $0 === wc }
             self.session?.noteChange()
+            // A window can close mid-drag (its last tab dropped on another window): its tab bar is the drag
+            // source, so the controller and its views live until the drag session has ended.
+            DispatchQueue.main.async { withExtendedLifetime(wc) {} }
         }
         controllers.append(wc)
         session?.noteChange()
@@ -122,8 +125,8 @@ final class WindowManager {
         var target = inNewWindow ? nil : current
         var filesTarget: MainWindowController?
         for f in folders {
-            NSDocumentController.shared.noteNewRecentDocumentURL(f)
             if let w = window(withFolder: f) {
+                NSDocumentController.shared.noteNewRecentDocumentURL(f)
                 focus(w)
                 if filesTarget == nil { filesTarget = w }
                 continue
@@ -133,6 +136,7 @@ final class WindowManager {
                 let choice = t.folder == nil ? .replace : chooseFolderWindow(t, f)
                 if choice == .cancel { continue }
                 if choice == .replace {
+                    NSDocumentController.shared.noteNewRecentDocumentURL(f)
                     t.openFolder(f)
                     focus(t)
                     if filesTarget == nil { filesTarget = t }
@@ -140,6 +144,7 @@ final class WindowManager {
                 }
             }
             guard let w = newWindow() else { continue }
+            NSDocumentController.shared.noteNewRecentDocumentURL(f)
             w.openFolder(f)
             focus(w)
             if filesTarget == nil { filesTarget = w }
@@ -187,8 +192,10 @@ final class WindowManager {
             source.moveTab(from: from, to: min(max(0, to), source.tabs.count - 1))
             return true
         }
-        source.detach(tab)
-        target.add(tab, activate: true, at: index)
+        holdingCaptures {
+            source.detach(tab)
+            target.add(tab, activate: true, at: index)
+        }
         focus(target)
         return true
     }
@@ -201,10 +208,49 @@ final class WindowManager {
         let frame = topLeft.map { NSRect(x: $0.x, y: $0.y - size.height, width: size.width, height: size.height) }
         guard let wc = newWindow(frame: frame) else { return nil }
         wc.sidebarWidth = source.sidebarWidth
-        source.detach(tab)
-        wc.add(tab, activate: true)
+        holdingCaptures {
+            source.detach(tab)
+            wc.add(tab, activate: true)
+        }
         focus(wc)
         return wc
+    }
+
+    /// Runs `body` with session captures held, then captures once: detaching activates another tab in the source
+    /// window, which captures at once, and that generation would have the moved tab in no window.
+    private func holdingCaptures(_ body: () -> Void) {
+        let hold = session.map { !$0.isRestoring } ?? false
+        if hold { session?.isRestoring = true }
+        body()
+        if hold { session?.isRestoring = false }
+    }
+
+    // MARK: Full screen (PLAN 3.13)
+
+    /// Restored full-screen windows waiting their turn: AppKit runs one full-screen transition at a time.
+    private var pendingFullScreen: [MainWindowController] = []
+    private var enteringFullScreen = false
+
+    /// Puts `wcs` in full screen, one window after another.
+    func enterFullScreen(_ wcs: [MainWindowController]) {
+        pendingFullScreen += wcs
+        if !enteringFullScreen { nextFullScreen() }
+    }
+
+    /// A window finished (or failed) entering full screen: the next waiting one goes.
+    func fullScreenTransitionEnded() {
+        if enteringFullScreen { nextFullScreen() }
+    }
+
+    private func nextFullScreen() {
+        enteringFullScreen = false
+        while !pendingFullScreen.isEmpty {
+            let wc = pendingFullScreen.removeFirst()
+            guard let w = wc.window, w.isVisible, !wc.isFullScreen else { continue }
+            enteringFullScreen = true
+            w.toggleFullScreen(nil)
+            return
+        }
     }
 
     // MARK: Shared resources (PLAN 3.12)

@@ -486,7 +486,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     func windowDidBecomeMain(_ notification: Notification) { manager?.noteMain(self) }
 
     func windowWillEnterFullScreen(_ notification: Notification) { normalFrame = window?.frame }
-    func windowDidEnterFullScreen(_ notification: Notification) { session?.noteChange() }
+    func windowDidEnterFullScreen(_ notification: Notification) {
+        session?.noteChange()
+        manager?.fullScreenTransitionEnded()
+    }
+    func windowDidFailToEnterFullScreen(_ window: NSWindow) { manager?.fullScreenTransitionEnded() }
     func windowDidExitFullScreen(_ notification: Notification) { session?.noteChange() }
 
     // PLAN 3.13: a minimized or fully covered window gives its drawables back; they come back when it shows.

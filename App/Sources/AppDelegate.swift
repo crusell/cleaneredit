@@ -135,7 +135,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             if w.isFullScreen { fullScreen.append(wc) }
         }
         // After every window is placed: each goes to its own full-screen space.
-        for wc in fullScreen { wc.window?.toggleFullScreen(nil) }
+        manager.enterFullScreen(fullScreen)
     }
 
     /// The folder of a session bookmark, and the bookmark to keep (refreshed if stale). Nil if it is gone.

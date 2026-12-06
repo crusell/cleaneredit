@@ -236,7 +236,7 @@ final class EditorView: NSView {
             document.onChange = nil
             document.onHighlightUpdate = nil
             document.noteInactive()
-            shaper.purge()
+            // No shaper purge: the cache is shared by every window (PLAN 3.13) and bounded by its LRU.
         }
         document = doc
         doc.noteActive()
