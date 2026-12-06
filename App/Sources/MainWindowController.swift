@@ -8,6 +8,8 @@ final class Tab {
     /// Stable across sessions; names the tab's snapshot files.
     let id: String
     private(set) var document: Document?
+    /// A find-in-files results tab (PLAN 3.11) instead of a document; not part of the session.
+    let findResults: FindInFilesView?
     private let pendingURL: URL?
     /// Restored from the session manifest and not loaded yet.
     private(set) var record: TabRecord?
@@ -41,6 +43,7 @@ final class Tab {
         self.document = document
         pendingURL = nil
         store = nil
+        findResults = nil
     }
 
     init(url: URL) {
@@ -48,6 +51,15 @@ final class Tab {
         document = nil
         pendingURL = url
         store = nil
+        findResults = nil
+    }
+
+    init(findResults: FindInFilesView) {
+        id = UUID().uuidString
+        document = nil
+        pendingURL = nil
+        store = nil
+        self.findResults = findResults
     }
 
     /// A tab from the session manifest; `store` locates its snapshot.
@@ -56,6 +68,7 @@ final class Tab {
         record = r
         pendingURL = r.path.map { URL(fileURLWithPath: $0) }
         self.store = store
+        findResults = nil
         viewState = EditorView.ViewState(anchor: r.scrollAnchor, yOffset: r.scrollY, scrollX: r.scrollX)
         if let b = r.bookmark, let p = r.path { bookmark = (p, b) }
         // A restored buffer starts at version 0, so this snapshot stays valid until the first edit.
@@ -66,9 +79,11 @@ final class Tab {
     }
 
     var url: URL? { document?.url ?? pendingURL }
-    var title: String { document?.displayName ?? pendingURL?.lastPathComponent ?? "Untitled" }
+    var title: String {
+        findResults != nil ? "Find Results" : document?.displayName ?? pendingURL?.lastPathComponent ?? "Untitled"
+    }
     var isDirty: Bool { document?.isDirty ?? record?.isDirty ?? false }
-    var isLoaded: Bool { document != nil }
+    var isLoaded: Bool { document != nil || findResults != nil }
 
     /// Time the last `load()` took (restore from the session, or open), for measurements.
     private(set) var loadMs: Double?
@@ -90,7 +105,8 @@ final class Tab {
             if let bm, let path = d.url?.path { bookmark = (path, bm) }
             record = nil
         } else {
-            d = try Document(url: pendingURL!)
+            guard let url = pendingURL else { throw DocumentError(message: "Nothing to open.", detail: "") }
+            d = try Document(url: url)
         }
         document = d
         return d
@@ -98,6 +114,8 @@ final class Tab {
 
     /// Closes the document and retires the session's large-tier copies of its buffers.
     func close() {
+        findResults?.cancel()
+        findResults?.removeFromSuperview()
         document?.close()
         // Never loaded: its journal's original and add buffer are owned by no document.
         let journal = document == nil ? record?.journal : nil
@@ -110,7 +128,8 @@ final class Tab {
     }
 }
 
-/// The one window (PLAN 3.10): custom tab bar, optional find bar, one editor view shared by all tabs, status bar.
+/// The one window (PLAN 3.10): optional folder sidebar (3.11), custom tab bar, optional find bar, one editor view
+/// shared by all tabs (or a find-in-files results view), status bar.
 @MainActor
 final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuItemValidation {
     private(set) var tabs: [Tab] = []
@@ -130,6 +149,19 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     var onClose: (() -> Void)?
     /// Hot exit (PLAN 5): told about every change to tabs, text, selection, scroll and the window frame.
     weak var session: SessionController?
+    /// The open folder (PLAN 3.11), one per window.
+    var folder: FolderController?
+    let sidebar = SidebarView()
+    let divider = SidebarDivider()
+    var isSidebarVisible = false
+    var sidebarWidth: CGFloat = SidebarView.defaultWidth
+    /// A find in files waiting for the first index walk.
+    var pendingFindInFiles: (() -> Void)?
+    /// Tests and measurements: the folder index changed; Replace in files finished (replacements, failed files).
+    var onFolderIndexChange: (() -> Void)?
+    var onReplaceInFilesDone: ((Int, [String]) -> Void)?
+    /// Tests: Replace in files without the confirmation alert.
+    var replaceWithoutAsking = false
 
     var activeTab: Tab? { activeIndex.map { tabs[$0] } }
     var activeDocument: Document? { activeTab?.document }
@@ -155,8 +187,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         window.contentView = content
         super.init(window: window)
         content.controller = self
-        for v in [tabBar, findBar, editorView, statusBar] as [NSView] { content.addSubview(v) }
+        for v in [sidebar, divider, tabBar, findBar, editorView, statusBar] as [NSView] { content.addSubview(v) }
         findBar.isHidden = true
+        sidebar.isHidden = true
+        divider.isHidden = true
         window.initialFirstResponder = editorView
         window.delegate = self
         window.center()
@@ -180,6 +214,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             self.findBar.countLabel.stringValue = "Too expensive to highlight"
         }
         editorView.showMinimap = UserDefaults.standard.bool(forKey: Self.minimapKey)
+        divider.onDrag = { [weak self] x in
+            guard let self else { return }
+            self.sidebarWidth = min(max(120, x), max(120, (self.window?.contentView?.bounds.width ?? 800) - 300))
+            self.window?.contentView?.needsLayout = true
+            self.session?.noteChange()
+        }
+        setUpSidebarActions()
         refresh()
     }
 
@@ -194,15 +235,27 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     }
 
     fileprivate func layoutContent(_ b: NSRect) {
+        var x: CGFloat = 0
+        if isSidebarVisible {
+            let w = min(sidebarWidth, max(0, b.width - 200))
+            sidebar.frame = NSRect(x: 0, y: 0, width: w, height: b.height)
+            divider.frame = NSRect(x: w - 2, y: 0, width: 5, height: b.height)
+            x = w
+        }
+        let width = max(0, b.width - x)
         var top = b.maxY
-        tabBar.frame = NSRect(x: 0, y: top - TabBarView.height, width: b.width, height: TabBarView.height)
+        tabBar.frame = NSRect(x: x, y: top - TabBarView.height, width: width, height: TabBarView.height)
         top -= TabBarView.height
+        let resultsTop = top
         if isFindBarVisible {
-            findBar.frame = NSRect(x: 0, y: top - findBar.height, width: b.width, height: findBar.height)
+            findBar.frame = NSRect(x: x, y: top - findBar.height, width: width, height: findBar.height)
             top -= findBar.height
         }
-        statusBar.frame = NSRect(x: 0, y: 0, width: b.width, height: StatusBarView.height)
-        editorView.frame = NSRect(x: 0, y: StatusBarView.height, width: b.width, height: max(0, top - StatusBarView.height))
+        statusBar.frame = NSRect(x: x, y: 0, width: width, height: StatusBarView.height)
+        editorView.frame = NSRect(x: x, y: StatusBarView.height, width: width, height: max(0, top - StatusBarView.height))
+        if let r = activeTab?.findResults {
+            r.frame = NSRect(x: x, y: StatusBarView.height, width: width, height: max(0, resultsTop - StatusBarView.height))
+        }
         layoutPalette()
     }
 
@@ -229,7 +282,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         if activate { self.activate(at) } else { refresh() }
     }
 
-    private func prepare(_ doc: Document, _ tab: Tab) {
+    func prepare(_ doc: Document, _ tab: Tab) {
         doc.onStateChange = { [weak self, weak tab] in
             guard let self, let tab else { return }
             self.refresh()
@@ -247,8 +300,18 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
 
     func activate(_ i: Int) {
         guard tabs.indices.contains(i) else { return }
-        if let a = activeIndex, a != i, tabs.indices.contains(a) { tabs[a].viewState = editorView.viewState }
+        if let a = activeIndex, a != i, tabs.indices.contains(a), tabs[a].findResults == nil { tabs[a].viewState = editorView.viewState }
         let tab = tabs[i]
+        if let results = tab.findResults {
+            activeIndex = i
+            closeFindBar(nil)
+            editorView.setDocument(placeholder, state: .init())
+            showResultsView(results)
+            refresh()
+            session?.flush()
+            return
+        }
+        showResultsView(nil)
         let wasLoaded = tab.isLoaded
         let doc: Document
         do {
@@ -257,7 +320,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             tabs.remove(at: i)
             if let a = activeIndex, a >= i { activeIndex = tabs.isEmpty ? nil : max(0, a - 1) }
             presentError(error)
-            if tabs.isEmpty { window?.close() } else if activeIndex == nil { activate(min(i, tabs.count - 1)) } else { refresh() }
+            if tabs.isEmpty { closeLastTab() } else if activeIndex == nil { activate(min(i, tabs.count - 1)) } else { refresh() }
             return
         }
         if !wasLoaded { prepare(doc, tab) }
@@ -291,9 +354,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         tab.close()
         tabs.remove(at: at)
         if tabs.isEmpty {
-            activeIndex = nil
-            editorView.setDocument(placeholder, state: .init())
-            window?.close()
+            closeLastTab()
             return true
         }
         if let a = activeIndex {
@@ -306,6 +367,26 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         }
         refresh()
         return true
+    }
+
+    /// The last tab closed: the window closes, unless it has a folder (it stays, showing the sidebar).
+    private func closeLastTab() {
+        activeIndex = nil
+        showResultsView(nil)
+        editorView.setDocument(placeholder, state: .init())
+        if folder == nil { window?.close() } else { refresh() }
+    }
+
+    /// Shows `view` (a results tab) in place of the editor, or the editor again (nil).
+    private func showResultsView(_ view: FindInFilesView?) {
+        for t in tabs { if let r = t.findResults, r !== view { r.isHidden = true } }
+        editorView.isHidden = view != nil
+        if let view {
+            if view.superview == nil { window?.contentView?.addSubview(view, positioned: .below, relativeTo: palette) }
+            view.isHidden = false
+            window?.contentView?.needsLayout = true
+            window?.makeFirstResponder(view.findField)
+        }
     }
 
     /// For a dirty tab: Save, Don't Save or Cancel. Returns false on Cancel or a failed save.
@@ -345,6 +426,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
 
     func windowWillClose(_ notification: Notification) {
         for tab in tabs { tab.close() }
+        folder?.close()
         tabs.removeAll()
         activeIndex = nil
         findTask?.cancel()
@@ -366,7 +448,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         tabBar.activeIndex = activeIndex
         guard let window else { return }
         let doc = activeDocument
-        window.title = activeTab?.title ?? "CleanerEdit"
+        let title = activeTab?.title ?? folder?.name ?? "CleanerEdit"
+        window.title = folder.map { f in activeTab == nil ? f.name : title + " — " + f.name } ?? title
         window.representedURL = doc?.url
         window.isDocumentEdited = doc?.isDirty ?? false
         statusBar.update(left: doc.map(positionText) ?? "", right: doc.map(fileText) ?? "")
@@ -758,10 +841,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
 
     private var palette: CommandPalette?
 
-    @objc func showCommandPalette(_ sender: Any?) { openPalette("") }
-    @objc func goToLine(_ sender: Any?) { openPalette(":") }
+    @objc func showCommandPalette(_ sender: Any?) { openPalette("", mode: .commands) }
+    @objc func goToLine(_ sender: Any?) { openPalette(":", mode: .commands) }
 
-    func openPalette(_ text: String) {
+    func openPalette(_ text: String, mode: CommandPalette.Mode = .commands) {
         let p = palette ?? CommandPalette()
         p.controller = self
         if palette == nil {
@@ -769,9 +852,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             window?.contentView?.addSubview(p)
         }
         p.isHidden = false
-        p.open(with: text)
+        p.open(with: text, mode: mode)
         layoutPalette()
     }
+
+    /// The folder index changed while the palette lists files.
+    func paletteIndexChanged() { palette?.update() }
 
     func closePalette() {
         guard let p = palette, !p.isHidden else { return }
@@ -784,8 +870,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     func layoutPalette() {
         guard let p = palette, !p.isHidden, let content = window?.contentView else { return }
         let b = content.bounds
-        let w = min(640, b.width - 40), h = min(p.preferredHeight, b.height - TabBarView.height - 20)
-        p.frame = NSRect(x: (b.width - w) / 2, y: b.maxY - TabBarView.height - 8 - h, width: w, height: h)
+        let x0 = isSidebarVisible ? sidebar.frame.maxX : 0
+        let w = min(640, b.width - x0 - 40), h = min(p.preferredHeight, b.height - TabBarView.height - 20)
+        p.frame = NSRect(x: x0 + (b.width - x0 - w) / 2, y: b.maxY - TabBarView.height - 8 - h, width: w, height: h)
     }
 
     func runPaletteItem(_ item: CommandPalette.Item) {
@@ -807,6 +894,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         case .tab(let i):
             closePalette()
             activate(i)
+        case .file(let rel):
+            closePalette()
+            if let f = folder { open([f.absoluteURL(rel)]) }
         case .line(let line, let column):
             closePalette()
             goTo(line: line, column: column)
@@ -854,8 +944,15 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         case #selector(toggleMinimap(_:)):
             item.state = editorView.showMinimap ? .on : .off
             return true
-        case #selector(showCommandPalette(_:)), #selector(goToLine(_:)):
+        case #selector(showCommandPalette(_:)), #selector(goToLine(_:)), #selector(goToFile(_:)):
             return true
+        case #selector(toggleSidebar(_:)):
+            item.title = isSidebarVisible ? "Hide Sidebar" : "Show Sidebar"
+            return folder != nil
+        case #selector(closeFolder(_:)), #selector(showFindInFiles(_:)), #selector(newFileInFolder(_:)):
+            return folder != nil
+        case #selector(revealInFinder(_:)):
+            return folder != nil || activeDocument?.url != nil
         case #selector(useSelectionForFind(_:)):
             return !(activeDocument?.buffer.selection.isEmpty ?? true)
         case #selector(selectNextTab(_:)), #selector(selectPreviousTab(_:)):

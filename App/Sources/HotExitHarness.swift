@@ -15,6 +15,8 @@ import SessionCore
 /// edited in the middle and the session is written, so every kill leaves a dirty 1 GB buffer; tab switches go to
 /// it half the time, and it sometimes gets 64 KB pastes. Large buffers are identified by a digest of their piece
 /// spans (plus the added bytes) instead of a hash of 1 GB of text; verify also reports its SHA-256.
+/// `--folder` (Phase 5): the script also opens the files' directory as the window's folder (same Apple Event);
+/// "ready" waits for its bookmark, and verify reports the restored folder and its index once built.
 @MainActor
 final class HotExitHarness {
     private unowned let app: AppDelegate
@@ -25,6 +27,7 @@ final class HotExitHarness {
     private let continuous: Bool
     private var ready = false
     private let large = CommandLine.arguments.contains("--large")
+    private let folder = CommandLine.arguments.contains("--folder")
     private var bigIndex: Int? { app.mainWindow?.tabs.firstIndex { $0.url?.lastPathComponent == "big.log" } }
 
     init(app: AppDelegate) {
@@ -52,6 +55,11 @@ final class HotExitHarness {
 
     func received(_ urls: [URL]) {
         guard !ready, let wc = app.mainWindow, wc.tabs.filter({ $0.url != nil }).count >= expectedFiles else { return }
+        // The folder's bookmark is made in the background; the session must hold it before the kill window opens.
+        if folder, wc.folder?.bookmark == nil || wc.folder?.index.isBuilt != true {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) { [weak self] in self?.received(urls) }
+            return
+        }
         ready = true
         for k in 0..<untitledCount {
             wc.add(Tab(document: Document()), activate: false, at: min(wc.tabs.count, k * 3 + 1))
@@ -61,7 +69,8 @@ final class HotExitHarness {
         let layout: [[String: Any]] = wc.tabs.map { t in
             t.url.map { ["kind": "file", "path": $0.resolvingSymlinksInPath().path] } ?? ["kind": "untitled"]
         }
-        Report.emit("ready", ["tabs": layout, "active": wc.activeIndex ?? -1, "t": Date().timeIntervalSince1970])
+        Report.emit("ready", ["tabs": layout, "active": wc.activeIndex ?? -1, "t": Date().timeIntervalSince1970,
+                              "folder": wc.folder.map { FolderController.realPath($0.url) } ?? NSNull()])
         logState()
         if large, let big = bigIndex {
             // Dirty the 1 GB buffer and get it on disk before the kill window opens.
@@ -164,14 +173,22 @@ final class HotExitHarness {
 
     // MARK: Verify
 
-    private func verify() {
+    private func verify(waited: Int = 0) {
         guard let wc = app.mainWindow else {
             Report.emit("restored", ["count": 0])
             NSApp.terminate(nil)
             return
         }
+        // A restored folder: report it once its index is built (at most 10 s).
+        if let f = wc.folder, !f.index.isBuilt, waited < 500 {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) { [weak self] in self?.verify(waited: waited + 1) }
+            return
+        }
         Report.emit("restored", ["count": wc.tabs.count, "active": wc.activeIndex ?? -1,
-                                 "orphans": app.session?.store.orphans().count ?? -1])
+                                 "orphans": app.session?.store.orphans().count ?? -1,
+                                 "folder": wc.folder.map { FolderController.realPath($0.url) } ?? NSNull(),
+                                 "folderFiles": wc.folder.map { $0.index.snapshot.count } ?? -1,
+                                 "sidebar": wc.isSidebarVisible])
         var i = 0
         while i < wc.tabs.count {
             let tab = wc.tabs[i]

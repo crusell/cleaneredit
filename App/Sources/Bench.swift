@@ -6,9 +6,11 @@ import EditorCore
 /// CPU/GPU times, jump to end, footprint. Everything goes to stdout as JSON lines.
 @MainActor
 final class Bench {
-    private unowned let app: AppDelegate
+    unowned let app: AppDelegate
     private var queue: [URL] = []
-    private var busy = false
+    var busy = false
+    /// Folders measured (`Bench+Folder.swift`).
+    var foldersMeasured = 0
     private var started = false
     private var opened: [Document] = []
     private let frames = Int(LaunchMode.value(of: "--frames") ?? "") ?? 600
@@ -60,14 +62,15 @@ final class Bench {
         next()
     }
 
-    private func next() {
+    func next() {
         guard started, !busy else { return }
         guard !queue.isEmpty else {
-            if !opened.isEmpty { finish() }
+            if !opened.isEmpty || foldersMeasured > 0 { finish() }
             return
         }
         busy = true
         let url = queue.removeFirst()
+        if (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true { return measureFolder(url) }
         let t0 = Perf.now()
         let signpost = Perf.signposter.beginInterval("OpenToFirstPaint")
         var tabRef: Tab?
@@ -330,7 +333,7 @@ final class Bench {
         waitFor({ doc.tree.newlinesKnown }, deadline: deadline, then: then)
     }
 
-    private func waitFor(_ done: @escaping () -> Bool, deadline: CFTimeInterval, then: @escaping () -> Void) {
+    func waitFor(_ done: @escaping () -> Bool, deadline: CFTimeInterval, then: @escaping () -> Void) {
         if done() || Perf.now() > deadline { return then() }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) { [weak self] in
             self?.waitFor(done, deadline: deadline, then: then)
@@ -339,7 +342,7 @@ final class Bench {
 
     private func finish() {
         DispatchQueue.main.asyncAfter(deadline: .now() + Bench.settle) {
-            Report.emit("allOpen", ["files": self.opened.map(\.displayName),
+            Report.emit("allOpen", ["files": self.opened.map(\.displayName), "folders": self.foldersMeasured,
                                     "footprintMB": Bench.mb(MemoryStats.physFootprint())])
             if !CommandLine.arguments.contains("--bench-stay") { NSApp.terminate(nil) }
         }

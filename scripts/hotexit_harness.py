@@ -15,6 +15,9 @@ Pass conditions per run:
   - the active tab likewise; every restored dirty file saves in place through its bookmark (no panel) and the bytes
     on disk decode to the restored text.
 
+--folder (Phase 5): the files' directory is opened as the window's folder too (same Apple Event); the restored
+session must bring it back (same real path, sidebar shown, index built with every file) along with the tabs.
+
 --large FIXTURE (Phase 3): file 13 is an APFS clone of FIXTURE (the 1 GB log) named big.log. The app dirties it
 before "ready" and writes the session, so every kill leaves a dirty 1 GB buffer. Its state is a digest of its piece
 spans (see HotExitHarness.digest); additionally it must come back restored from the large-tier journal, dirty, and
@@ -39,6 +42,7 @@ EPS = 0.5
 FILES = 14
 EXTRA_ARGS = []   # --debounce-override sets ["--debounce", X]: a negative control that must fail
 LARGE = None      # path of the fixture cloned as big.log (--large)
+FOLDER = False    # also open Fixtures/hotexit as the window's folder (--folder)
 LARGE_THRESHOLD = 8 << 20
 
 
@@ -183,6 +187,16 @@ def check(drive, verify, files, kill_t, errors):
     if restored["count"] != len(layout):
         errors.append(f"tab count {restored['count']} != {len(layout)}")
         return None
+    if FOLDER:
+        want = ready.get("folder")
+        if not want:
+            errors.append("drive: no folder open at ready")
+        elif restored.get("folder") != want:
+            errors.append(f"folder {restored.get('folder')} != {want}")
+        elif not restored.get("sidebar"):
+            errors.append("folder restored without its sidebar")
+        elif restored.get("folderFiles", -1) < len(files):
+            errors.append(f"folder index has {restored.get('folderFiles')} files, expected >= {len(files)}")
     if restored["active"] not in acceptable(actives):
         errors.append(f"active tab {restored['active']} not in {acceptable(actives)}")
 
@@ -239,7 +253,8 @@ def run_once(seed, app, binary, fixtures, log):
     files = make_files(os.path.join(fixtures, "hotexit"), rng)
     errors = []
     proc = subprocess.Popen([binary, "--hotexit-drive", "--session-name", "harness", "--session-reset",
-                             "--seed", str(seed), "--files", str(FILES)] + EXTRA_ARGS + (["--large"] if LARGE else []),
+                             "--seed", str(seed), "--files", str(FILES)] + EXTRA_ARGS + (["--large"] if LARGE else [])
+                            + (["--folder"] if FOLDER else []),
                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
     reader = Reader(proc.stdout)
     reader.start()
@@ -248,7 +263,8 @@ def run_once(seed, app, binary, fixtures, log):
     if launched is None:
         errors.append("drive: no launch")
     else:
-        subprocess.run(["open", "-a", app] + [p for p, _, _ in files], check=True)
+        folder = [os.path.realpath(os.path.join(fixtures, "hotexit"))] if FOLDER else []
+        subprocess.run(["open", "-a", app] + folder + [p for p, _, _ in files], check=True)
         ready = reader.wait_for("ready", 30)
         if ready is None:
             errors.append("drive: not ready")
@@ -309,7 +325,11 @@ def main():
     ap.add_argument("--out", required=True)
     ap.add_argument("--debounce-override", type=float)
     ap.add_argument("--large")
+    ap.add_argument("--folder", action="store_true")
     a = ap.parse_args()
+    if a.folder:
+        global FOLDER
+        FOLDER = True
     if a.debounce_override:
         EXTRA_ARGS.extend(["--debounce", str(a.debounce_override)])
     if a.large:
