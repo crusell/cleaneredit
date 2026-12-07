@@ -29,9 +29,8 @@ final class FolderController {
     /// Time the first index walk took, and the main-thread time it was reported at.
     private(set) var indexMs: Double?
 
-    /// User exclude list, gitignore syntax (PLAN 3.11). No Settings window yet (Phase 9): `defaults write`.
-    static let excludesKey = "FolderExcludePatterns"
-    static var excludes: [String] { UserDefaults.standard.stringArray(forKey: excludesKey) ?? [] }
+    /// User exclude list, gitignore syntax (PLAN 3.11), edited in Settings › Folders.
+    static var excludes: [String] { Preferences.folderExcludes }
 
     init(url: URL, bookmark: Data?) {
         self.url = url

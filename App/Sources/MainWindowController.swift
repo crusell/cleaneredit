@@ -244,7 +244,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             self.editorView.findHighlight = nil
             self.findBar.countLabel.stringValue = "Too expensive to highlight"
         }
-        editorView.showMinimap = UserDefaults.standard.bool(forKey: Self.minimapKey)
+        editorView.showMinimap = Preferences.showMinimap
+        NotificationCenter.default.addObserver(self, selector: #selector(preferencesChanged(_:)),
+                                               name: Preferences.didChange, object: nil)
         divider.onDrag = { [weak self] x in
             guard let self else { return }
             self.sidebarWidth = min(max(120, x), max(120, (self.window?.contentView?.bounds.width ?? 800) - 300))
@@ -1017,11 +1019,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
 
     // MARK: Minimap (PLAN 3.4)
 
-    static let minimapKey = "ShowMinimap"
-
+    /// View › Show Minimap: the setting, so every window follows.
     @objc func toggleMinimap(_ sender: Any?) {
-        editorView.showMinimap.toggle()
-        UserDefaults.standard.set(editorView.showMinimap, forKey: Self.minimapKey)
+        Preferences.showMinimap = !editorView.showMinimap
+    }
+
+    @objc func preferencesChanged(_ note: Notification) {
+        editorView.showMinimap = Preferences.showMinimap
     }
 
     // MARK: Syntax (PLAN 3.7)

@@ -38,6 +38,9 @@ targets:
     platform: macOS
     sources:
       - path: App/Sources
+      # PrivacyInfo.xcprivacy (PLAN 4) and Acknowledgements.txt (scripts/gen-acknowledgements.sh).
+      - path: App/Resources
+        buildPhase: resources
     dependencies:
       - package: EditorCore
         product: EditorCore
@@ -58,8 +61,11 @@ targets:
         # cannot load the separately signed Sparkle.framework under the hardened runtime (no shared Team ID).
         CODE_SIGN_ENTITLEMENTS: App/CleanerEdit-AdHoc.entitlements
         INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.developer-tools
-        # Test key for the Phase 0 Sparkle spike only; replace with the release key from Sparkle's generate_keys.
+        # Test key for the Phase 0 Sparkle spike only (ad-hoc builds). Distribution uses CE_SPARKLE_PUBLIC_ED_KEY,
+        # the public half of the release key from Sparkle's generate_keys (docs/RELEASE.md).
         SPARKLE_PUBLIC_ED_KEY: "ZipTCrZOKNMjrQ31dW5AZ4dj9OaxmThq1oicZHROr7k="
+        # Appcast URL; empty means no updater (ad-hoc builds). scripts/release/build-release.sh sets it.
+        CE_FEED_URL: ""
       configs:
         # Hosted unit tests inject the test bundle; ad-hoc signatures have no team ID, so library
         # validation under the hardened runtime would reject it. Release (spikes, measurements) keeps it on.
@@ -74,6 +80,8 @@ targets:
           CODE_SIGN_INJECT_BASE_ENTITLEMENTS: NO
           OTHER_CODE_SIGN_FLAGS: --timestamp
           CODE_SIGN_ENTITLEMENTS: App/CleanerEdit.entitlements
+          # Placeholder until a release key exists; build-release.sh refuses to build without the real one.
+          SPARKLE_PUBLIC_ED_KEY: $(CE_SPARKLE_PUBLIC_ED_KEY)
     info:
       path: App/Info.plist
       properties:
@@ -83,14 +91,25 @@ targets:
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         LSMinimumSystemVersion: $(MACOSX_DEPLOYMENT_TARGET)
         NSPrincipalClass: NSApplication
-        NSHumanReadableCopyright: ""
+        NSHumanReadableCopyright: "CleanerEdit contributors. Open-source licenses are in Settings › Acknowledgements."
         NSSupportsAutomaticTermination: false
         NSSupportsSuddenTermination: false
+        # PLAN 3.12: macOS 26's malloc keeps about half of the memory freed in the default zone dirty, and
+        # malloc_zone_pressure_relief returns none of it, so the footprint grows to the peak of past work (soak:
+        # 280-330 MB for 44 MB in use). The space-efficient mode returns freed pages. LaunchServices sets this
+        # for Finder, Dock and `open` launches; scripts that run the binary directly export it themselves.
+        LSEnvironment:
+          MallocSpaceEfficient: "1"
+        # PLAN 4: editor for text and common source types; alternate rank for any data (Open With, without
+        # becoming the default app for unknown files); folders open as a window's folder.
         CFBundleDocumentTypes:
           - CFBundleTypeName: Text
             CFBundleTypeRole: Editor
             LSHandlerRank: Default
-            LSItemContentTypes: [public.text, public.plain-text, public.source-code, public.json, public.log]
+            LSItemContentTypes: [public.text, public.plain-text, public.utf8-plain-text, public.utf16-plain-text,
+                                 public.source-code, public.script, public.shell-script, public.json, public.xml,
+                                 public.yaml, public.css, public.comma-separated-values-text,
+                                 public.tab-separated-values-text, public.log, net.daringfireball.markdown]
           - CFBundleTypeName: Any File
             CFBundleTypeRole: Editor
             LSHandlerRank: Alternate
@@ -102,12 +121,20 @@ targets:
         # Sparkle 2 (sandboxed): installer launcher XPC service; downloads use our network.client entitlement.
         SUPublicEDKey: $(SPARKLE_PUBLIC_ED_KEY)
         SUEnableInstallerLauncherService: true
-        SUEnableAutomaticChecks: false
-        # Feed URL is set when the appcast pipeline exists (Phase 8); the spike passes a local test feed.
-        CEFeedURL: ""
+        # No SUEnableAutomaticChecks: Sparkle then asks on the second launch whether to check automatically
+        # (PLAN 4 opt-in). The spike passes a local test feed.
+        CEFeedURL: $(CE_FEED_URL)
         # Only loopback http is allowed (local test appcast); everything else stays HTTPS-only.
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
+        # Markdown is declared by macOS; imported here too so older type databases know the extensions.
+        UTImportedTypeDeclarations:
+          - UTTypeIdentifier: net.daringfireball.markdown
+            UTTypeDescription: Markdown Document
+            UTTypeConformsTo: [public.plain-text]
+            UTTypeTagSpecification:
+              public.filename-extension: [md, markdown, mdown, mkd]
+              public.mime-type: [text/markdown]
   CleanerEditTests:
     type: bundle.unit-test
     platform: macOS

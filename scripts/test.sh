@@ -8,6 +8,9 @@ XCODEGEN="${XCODEGEN:-$(command -v xcodegen || echo "$HOME/.local/bin/xcodegen")
 echo "== EditorCore (swift test)"
 (cd Packages/EditorCore && swift test)
 
+echo "== Perf gate evaluator (python)"
+/usr/bin/python3 -I scripts/tools/test_perf_gate.py
+
 if [[ "${1:-}" == "--perf" ]]; then
   echo "== EditorCore benchmarks (release)"
   (cd Packages/EditorCore && EDITORCORE_PERF=1 swift test -c release --filter CorePerfTests)

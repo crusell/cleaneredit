@@ -352,6 +352,22 @@ def main():
         print("gen  %s (%d MB)..." % (path, size // MB), flush=True)
         fn(path, size)
         print("done %s %d bytes" % (path, os.path.getsize(path)))
+    # Restored session (Phase 9, PLAN 7 "30 restored tabs"): 30 files of mixed kinds and sizes (32 KB to 2 MB).
+    restore = os.path.join(out, "restore-30")
+    os.makedirs(restore, exist_ok=True)
+    kinds = [("swift", lambda p, n: source_fixture(p, n, "swift")), ("c", lambda p, n: source_fixture(p, n, "c")),
+             ("js", lambda p, n: source_fixture(p, n, "js")), ("md", markdown_fixture), ("log", log_fixture)]
+    for i in range(30):
+        ext, fn = kinds[i % len(kinds)]
+        size = (32 * 1024) << (2 * (i % 3))       # 32 KB, 128 KB, 512 KB
+        if i % 10 == 9:
+            size = 2 * MB
+        path = os.path.join(restore, "file-%02d.%s" % (i, ext))
+        if force or not os.path.exists(path):
+            # Written under a temporary name: an interrupted run must not leave a short file that counts as done.
+            fn(path + ".tmp", size)
+            os.replace(path + ".tmp", path)
+    print("ok   %s (30 files)" % restore)
     # Folders (Phase 5): 100k small files for the index budgets; 50k files of ~21 KB (about 1 GB) for find in files.
     folder_fixture(os.path.join(out, "folder-100k"), 100_000, 200, "v1")
     folder_fixture(os.path.join(out, "folder-50k-1g"), 50_000, 21_475, "v1")

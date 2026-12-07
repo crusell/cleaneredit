@@ -10,4 +10,9 @@ xcodebuild -project CleanerEdit.xcodeproj -scheme CleanerEdit -configuration "$C
   -derivedDataPath build/DerivedData -destination "platform=macOS,arch=$(uname -m)" build -quiet
 APP="build/DerivedData/Build/Products/$CONFIG/CleanerEdit.app"
 codesign --verify --strict "$APP"
+# Release must stay sandboxed (PLAN 4); Debug turns the hardened runtime off for hosted tests but keeps the sandbox.
+if ! codesign -d --entitlements - --xml "$APP" 2>/dev/null | grep -q com.apple.security.app-sandbox; then
+  echo "error: $APP is not sandboxed" >&2
+  exit 1
+fi
 echo "Built $APP"

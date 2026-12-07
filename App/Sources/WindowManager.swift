@@ -14,7 +14,7 @@ final class WindowManager {
     private(set) var controllers: [MainWindowController] = []
     weak var session: SessionController?
     /// Called once, after a window first presents a frame (Sparkle starts then, PLAN 3.12).
-    var onFirstFrame: (() -> Void)?
+    var onFirstFrame: ((CFTimeInterval) -> Void)?
     /// Tests: answers "replace or new window" instead of the alert.
     var folderChoice: ((MainWindowController, URL) -> FolderChoice)?
 
@@ -33,10 +33,10 @@ final class WindowManager {
             return nil
         }
         if onFirstFrame != nil {
-            wc.editorView.onFirstPresent = { [weak self] _ in
+            wc.editorView.onFirstPresent = { [weak self] t in
                 guard let f = self?.onFirstFrame else { return }
                 self?.onFirstFrame = nil
-                f()
+                f(t)
             }
         }
         if let frame {

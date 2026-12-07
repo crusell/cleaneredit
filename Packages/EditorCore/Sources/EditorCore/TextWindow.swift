@@ -59,6 +59,30 @@ public struct TextWindow: Sendable, Equatable {
         range.lowerBound + Int(byteOfUnit[min(max(u, 0), byteOfUnit.count - 1)])
     }
 
+    // MARK: Lines (accessibility, PLAN 3.6)
+
+    /// Window-relative UTF-16 offset where each line starts; a line ends after its "\n". Always starts with 0.
+    public func lineStarts() -> [Int] {
+        var starts = [0]
+        for (i, u) in utf16.enumerated() where u == 10 { starts.append(i + 1) }
+        return starts
+    }
+
+    /// Number of lines in the window (one more than its newlines).
+    public var lineCount: Int { lineStarts().count }
+
+    /// Line (0-based, window-relative) containing UTF-16 offset `u`, clamped to the window.
+    public func line(forUTF16 u: Int) -> Int {
+        utf16.prefix(max(0, u)).lazy.filter { $0 == 10 }.count
+    }
+
+    /// UTF-16 range of `line` including its "\n"; nil if the window has no such line.
+    public func utf16Range(forLine line: Int) -> Range<Int>? {
+        let starts = lineStarts()
+        guard line >= 0, line < starts.count else { return nil }
+        return starts[line]..<(line + 1 < starts.count ? starts[line + 1] : utf16.count)
+    }
+
     /// Grapheme cluster boundary before/after document byte `b`, as a document byte offset.
     public func previousGrapheme(beforeByte b: Int) -> Int {
         let u = utf16Offset(forByte: b)

@@ -10,6 +10,8 @@
 # folders in three windows, moves tabs between them during the run and checks every window returns, PLAN 8 Phase 8.)
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# As LaunchServices does from LSEnvironment (project.yml): the binary is run directly here.
+export MallocSpaceEfficient="${MallocSpaceEfficient:-1}"   # 0 to compare
 APP="build/DerivedData/Build/Products/Release/CleanerEdit.app"
 [[ -d "$APP" ]] || scripts/build.sh
 mkdir -p build/hotexit Fixtures

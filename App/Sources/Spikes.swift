@@ -95,9 +95,9 @@ final class SpikeRunner {
             return ["ok": false, "errno": error.code]
         }
         let ms = Perf.ms(Perf.now() - t0)
-        var a = statfs(), b = statfs()
-        statfs(url.path, &a); statfs(dst, &b)
-        let sameVolume = a.f_fsid.val.0 == b.f_fsid.val.0 && a.f_fsid.val.1 == b.f_fsid.val.1
+        // Device ids, not statfs: statfs is a disk-space required-reason API (PrivacyInfo.xcprivacy).
+        var a = stat(), b = stat()
+        let sameVolume = stat(url.path, &a) == 0 && stat(dst, &b) == 0 && a.st_dev == b.st_dev
         let srcHead = try? FileHandle(forReadingFrom: url).read(upToCount: 4096)
         let dstHead = try? FileHandle(forReadingFrom: URL(fileURLWithPath: dst)).read(upToCount: 4096)
         let size = { (p: String) in (try? FileManager.default.attributesOfItem(atPath: p)[.size] as? Int) ?? -1 }

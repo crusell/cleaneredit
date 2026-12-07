@@ -2,8 +2,9 @@ import Foundation
 import Sparkle
 
 /// Sparkle 2 for direct distribution (PLAN 4). Starts only when a feed URL is configured (`CEFeedURL` in
-/// Info.plist, filled in when the appcast pipeline exists in Phase 8). Automatic checks stay off until the
-/// opt-in prompt on second launch (later phase).
+/// Info.plist, from the `CE_FEED_URL` build setting the release script sets; empty in ad-hoc builds). Automatic
+/// checks are opt-in: with `SUEnableAutomaticChecks` absent from Info.plist, Sparkle asks on the second launch.
+/// Settings › General shows the choice afterwards.
 @MainActor
 final class Updater {
     private let controller: SPUStandardUpdaterController
@@ -20,6 +21,11 @@ final class Updater {
     }
 
     func checkForUpdates() { controller.checkForUpdates(nil) }
+
+    var automaticallyChecks: Bool {
+        get { controller.updater.automaticallyChecksForUpdates }
+        set { controller.updater.automaticallyChecksForUpdates = newValue }
+    }
 }
 
 final class FeedDelegate: NSObject, SPUUpdaterDelegate {

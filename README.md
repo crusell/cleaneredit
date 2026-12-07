@@ -1,0 +1,80 @@
+# CleanerEdit
+
+A lean, fast plain-text and Markdown editor for macOS 26+, written in Swift. It takes Sublime Text's core strengths
+and leaves out the rest. The design is in [PLAN.md](PLAN.md). What each phase built, and how it measured, is in
+[docs/phases/](docs/phases/).
+
+## What it does
+
+- **Opens any file quickly, including multi-GB files.** Files are memory-mapped into a piece tree. The line index
+  is built in the background. Rendering is Metal with a glyph atlas, and only visible lines are shaped. Files of
+  any size can be edited and saved.
+- **Hot exit.** Quitting never asks. Unsaved text, tabs, selections, scroll positions, windows and folders come
+  back after a relaunch or a crash.
+- **Power editing:**
+  - multiple cursors;
+  - find and replace with PCRE2 regex (JIT), run in parallel;
+  - command palette, go to line, quick-open (⌘P);
+  - optional minimap.
+- **Folders:** sidebar, find and replace in files, live updates through FSEvents.
+- **Syntax highlighting** with tree-sitter for 22 languages.
+- **Markdown:** editing aids and a live preview. The preview never loads remote content.
+- **Multiple windows.** Tabs can be dragged between windows.
+- **Accessibility:** VoiceOver text area over a sliding window around the caret, and accessible tabs.
+- **Sandboxed** (App Sandbox, hardened runtime). Updates come through Sparkle 2 (EdDSA-signed appcast, opt-in
+  automatic checks).
+
+Not included: plugins, git integration, LSP, or anything else that would cost startup time or memory.
+
+## Status
+
+Phases 0 to 9 of PLAN.md are implemented. Release signing (Developer ID), notarization and a public repository
+still need a person with the credentials; [docs/RELEASE.md](docs/RELEASE.md) has the exact steps. The latest
+performance gate results are in [docs/perf-results.md](docs/perf-results.md).
+
+License: not decided yet. MIT is proposed (PLAN.md section 10). Third-party licenses are listed in the app under
+Settings › Acknowledgements and in `App/Resources/Acknowledgements.txt`.
+
+## Building
+
+Requirements:
+
+- macOS 26 and Xcode 27 (Swift 6.4).
+- [XcodeGen](https://github.com/yonaskolb/XcodeGen). The Xcode project is generated from `project.yml` and is not
+  committed.
+
+| Command | What it does |
+|---|---|
+| `scripts/build.sh [Debug\|Release]` | Generates the project and builds an ad-hoc signed, sandboxed app into `build/DerivedData/Build/Products/<config>/CleanerEdit.app` |
+| `scripts/test.sh [--perf]` | Runs the Swift package tests (`swift test`) and the app's hosted tests (`xcodebuild test`). `--perf` also runs the EditorCore benchmarks |
+| `scripts/gen-fixtures.sh` | Writes the large test fixtures (about 6 GB) to `Fixtures/`, which is gitignored |
+| `scripts/perf-gate.sh` | The release performance gate: measures the whole PLAN 7 budget table and writes `docs/perf-results.md` |
+| `scripts/soak.sh [seconds]` | Soak test: scripted editing for 8 hours by default, and checks that the footprint stays flat |
+| `scripts/hotexit-harness.sh [runs]` | `kill -9` crash test for hot exit |
+| `scripts/release/dry-run.sh` | Release pipeline without credentials: DMG, a throwaway-key appcast, signature check |
+
+Dependencies come only through SwiftPM from upstream:
+
+- tree-sitter;
+- swift-cmark (cmark-gfm);
+- Sparkle.
+
+PCRE2 and the tree-sitter grammars are vendored under `Vendor/`, with their licenses.
+
+## Layout
+
+- `App/`: the AppKit app.
+  - `Sources/`: windows, editor view, Metal renderer, text input, sidebar, preview, settings, benchmarks.
+  - `Tests/`, `PerfTests/`: the app's tests.
+  - `Resources/`: privacy manifest and acknowledgements.
+- `Packages/EditorCore/`: the core, a Swift package that avoids Foundation on hot paths.
+  - piece tree and line index;
+  - search (memchr, PCRE2);
+  - encodings;
+  - folder index and find in files;
+  - syntax highlighting;
+  - `SessionCore`: hot-exit storage;
+  - `MarkdownCore`: rendering for the preview.
+- `Vendor/`: PCRE2 and the tree-sitter grammars, pinned.
+- `scripts/`: build, test, fixture, measurement and release scripts.
+- `docs/`: phase notes, performance results, release steps.

@@ -13,6 +13,8 @@ final class Bench {
     var foldersMeasured = 0
     /// Extra windows measured (`Bench+Windows.swift`).
     var windowsMeasured = false
+    /// The soak run, once its files are open (`Bench+Soak.swift`).
+    var soak: SoakRun?
     private var started = false
     private var opened: [Document] = []
     private let frames = Int(LaunchMode.value(of: "--frames") ?? "") ?? 600
@@ -23,6 +25,13 @@ final class Bench {
         let locked = (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool ?? false
         screenLocked = locked
         EditorView.renderOffscreen = locked || CommandLine.arguments.contains("--offscreen")
+        // Default settings, not the user's (minimap, folder excludes): the Release build shares the installed app's
+        // defaults. Set before any window reads them.
+        let suite = "org.cleaneredit.CleanerEdit.bench"
+        if let d = UserDefaults(suiteName: suite) {
+            d.removePersistentDomain(forName: suite)
+            Preferences.defaults = d
+        }
     }
 
     private let screenLocked: Bool
@@ -37,7 +46,12 @@ final class Bench {
         Report.emit("config", ["screenLocked": screenLocked, "renderTarget": EditorView.renderOffscreen ? "offscreen" : "layer",
                                "frameMetric": EditorView.renderOffscreen ? "GPU completion" : "present",
                                "shaderLoadMs": Renderer.shared.map { _ in Renderer.shaderLoadMs } ?? -1,
-                               "cores": ProcessInfoLite.activeCores])
+                               "cores": ProcessInfoLite.activeCores,
+                               // LSEnvironment (project.yml); scripts that run the binary directly export it.
+                               "mallocSpaceEfficient": ProcessInfo.processInfo.environment["MallocSpaceEfficient"] == "1"])
+        // Restored-session and soak runs (Bench+Session.swift, Bench+Soak.swift).
+        if Bench.sessionMakeCount != nil || Bench.soakSeconds != nil { busy = false; return }
+        if Bench.sessionRestore { return measureRestore() }
         let empty = app.openUntitled { [weak self] presented in
             let processStart = Bench.processStartUptime()
             var fields: [String: Any] = ["openToFrameMs": Perf.ms(presented - t0)]
@@ -63,13 +77,15 @@ final class Bench {
     }
 
     /// Offscreen runs get no display pass from AppKit, so the first frame is drawn directly.
-    private func drawFirstFrameIfOffscreen(_ tab: Tab?) {
+    func drawFirstFrameIfOffscreen(_ tab: Tab?) {
         guard EditorView.renderOffscreen, tab != nil, let view = app.currentWindow?.editorView else { return }
         view.layoutSubtreeIfNeeded()
         view.renderFrame()
     }
 
     func enqueue(_ urls: [URL]) {
+        if Bench.sessionMakeCount != nil { return makeSession(urls) }
+        if Bench.soakSeconds != nil { return soakReceived(urls) }
         queue.append(contentsOf: urls)
         next()
     }
@@ -367,13 +383,41 @@ final class Bench {
 
     private func finish() {
         DispatchQueue.main.asyncAfter(deadline: .now() + Bench.settle) {
-            Report.emit("allOpen", ["files": self.opened.map(\.displayName), "folders": self.foldersMeasured,
-                                    "footprintMB": Bench.mb(MemoryStats.physFootprint())])
-            if !CommandLine.arguments.contains("--bench-stay") { NSApp.terminate(nil) }
+            // Idle first: the scripts stop the app once "allOpen" is out.
+            self.measureIdle {
+                Report.emit("allOpen", ["files": self.opened.map(\.displayName), "folders": self.foldersMeasured,
+                                        "footprintMB": Bench.mb(MemoryStats.physFootprint())])
+                if !CommandLine.arguments.contains("--bench-stay") { NSApp.terminate(nil) }
+            }
         }
     }
 
+    /// Idle (PLAN 7: 0% CPU, no frames encoded): with `--bench-idle S`, the process's CPU time and the frames
+    /// encoded over S seconds without input, after everything above has settled.
+    private func measureIdle(then: @escaping () -> Void) {
+        guard let seconds = LaunchMode.value(of: "--bench-idle").flatMap(Double.init) else { return then() }
+        let cpu0 = Bench.cpuSeconds(), frames0 = EditorView.framesEncoded, t0 = Perf.now()
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds) {
+            let elapsed = Perf.now() - t0
+            Report.emit("idle", ["seconds": (elapsed * 10).rounded() / 10,
+                                 "cpuPercent": ((Bench.cpuSeconds() - cpu0) / elapsed * 100 * 1000).rounded() / 1000,
+                                 "framesEncoded": EditorView.framesEncoded - frames0])
+            then()
+        }
+    }
+
+    /// User + system CPU time of this process, in seconds.
+    static func cpuSeconds() -> Double {
+        var u = rusage()
+        getrusage(RUSAGE_SELF, &u)
+        let tv = { (t: timeval) in Double(t.tv_sec) + Double(t.tv_usec) / 1e6 }
+        return tv(u.ru_utime) + tv(u.ru_stime)
+    }
+
     // MARK: Helpers
+
+    /// Tabs with a file, across every window (session and soak runs wait for all their files).
+    var fileTabCount: Int { app.windows.controllers.reduce(0) { $0 + $1.tabs.filter { $0.url != nil }.count } }
 
     static let settle: TimeInterval = 3
 
