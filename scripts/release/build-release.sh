@@ -39,4 +39,5 @@ if codesign -d --entitlements - --xml "$APP" 2>/dev/null | grep -q -e get-task-a
 fi
 [[ "$(plutil -extract SUPublicEDKey raw "$APP/Contents/Info.plist")" == "$CE_SPARKLE_PUBLIC_ED_KEY" ]] \
   || { echo "error: SUPublicEDKey does not match CE_SPARKLE_PUBLIC_ED_KEY" >&2; exit 1; }
+"$(dirname "$0")/../tools/forget-builds.sh"
 echo "Built $APP ($VERSION, build $BUILD). Next: scripts/release/make-dmg.sh, notarize.sh, make-appcast.sh"
