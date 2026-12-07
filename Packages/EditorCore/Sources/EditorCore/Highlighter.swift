@@ -1,4 +1,5 @@
 import CTreeSitterGrammars
+import CTreeSitterZone
 import Darwin
 import Dispatch
 import Synchronization
@@ -146,17 +147,23 @@ public final class Highlighter: @unchecked Sendable {
 
     static func parse(_ language: SyntaxLanguage, _ text: PieceTree, old: SyntaxTree?,
                               ranges: [TSRange] = [], grammar: Grammar? = nil) -> SyntaxTree? {
-        guard let g = grammar ?? Grammar.load(language), let parser = ts_parser_new() else { return nil }
-        defer { ts_parser_delete(parser) }
-        ts_parser_set_language(parser, g.language)
-        if !ranges.isEmpty {
-            _ = ranges.withUnsafeBufferPointer { ts_parser_set_included_ranges(parser, $0.baseAddress, UInt32($0.count)) }
+        guard let g = grammar ?? Grammar.load(language) else { return nil }
+        // An incremental parse shares the old tree's nodes, so it allocates in the old tree's zone; a fresh parse
+        // starts a zone. Markdown inline trees (with ranges) are small and reparsed often: default zone.
+        let zone = old.map(\.zone) ?? (ranges.isEmpty ? TreeZone() : nil)
+        let t: OpaquePointer? = TreeZone.run(zone) {
+            guard let parser = ts_parser_new() else { return nil }
+            defer { ts_parser_delete(parser) }
+            ts_parser_set_language(parser, g.language)
+            if !ranges.isEmpty {
+                _ = ranges.withUnsafeBufferPointer { ts_parser_set_included_ranges(parser, $0.baseAddress, UInt32($0.count)) }
+            }
+            let ctx = InputContext(text)
+            let payload = Unmanaged.passUnretained(ctx).toOpaque()
+            let input = TSInput(payload: payload, read: readText, encoding: TSInputEncodingUTF8, decode: nil)
+            return withExtendedLifetime(ctx) { ts_parser_parse(parser, old?.pointer, input) }
         }
-        let ctx = InputContext(text)
-        let payload = Unmanaged.passUnretained(ctx).toOpaque()
-        let input = TSInput(payload: payload, read: readText, encoding: TSInputEncodingUTF8, decode: nil)
-        let t = withExtendedLifetime(ctx) { ts_parser_parse(parser, old?.pointer, input) }
-        return t.map(SyntaxTree.init)
+        return t.map { SyntaxTree($0, zone: zone) }
     }
 
     /// The changed range between two snapshots: bytes before `start` and after the old/new ends are equal. Nil if
@@ -337,19 +344,45 @@ public final class Highlighter: @unchecked Sendable {
 /// An immutable tree-sitter tree; each holder owns its own copy (`ts_tree_copy` is cheap and thread-safe).
 final class SyntaxTree: @unchecked Sendable {
     let pointer: OpaquePointer
+    /// The zone the tree's nodes live in (nil: the default zone). Every tree sharing those nodes keeps it alive.
+    let zone: TreeZone?
 
-    init(_ pointer: OpaquePointer) { self.pointer = pointer }
-    deinit { ts_tree_delete(pointer) }
+    init(_ pointer: OpaquePointer, zone: TreeZone?) {
+        self.pointer = pointer
+        self.zone = zone
+    }
 
-    func copy() -> SyntaxTree { SyntaxTree(ts_tree_copy(pointer)) }
+    deinit { TreeZone.run(zone) { ts_tree_delete(pointer) } }     // the zone itself goes after this, if last
+
+    func copy() -> SyntaxTree { SyntaxTree(TreeZone.run(zone) { ts_tree_copy(pointer) }, zone: zone) }
 
     /// A copy with `edit` applied (node positions follow the new text). Nil for an edit without line positions.
     func edited(_ edit: TSInputEdit) -> SyntaxTree? {
         guard edit.start_byte != UInt32.max else { return nil }
         let t = copy()
         var e = edit
-        ts_tree_edit(t.pointer, &e)
+        TreeZone.run(zone) { ts_tree_edit(t.pointer, &e) }     // copies shared nodes it changes
         return t
+    }
+}
+
+/// A malloc zone for one family of syntax trees (see CTreeSitterZone): destroyed, with all its pages, when the last
+/// tree in it goes.
+final class TreeZone: @unchecked Sendable {
+    let zone: UnsafeMutableRawPointer
+
+    init() {
+        ce_tszone_install()
+        zone = ce_tszone_create()
+    }
+
+    deinit { ce_tszone_destroy(zone) }
+
+    /// Runs `body` with tree-sitter allocating in `zone` (the default zone for nil) on this thread.
+    static func run<T>(_ zone: TreeZone?, _ body: () -> T) -> T {
+        let previous = ce_tszone_enter(zone?.zone)
+        defer { ce_tszone_leave(previous) }
+        return withExtendedLifetime(zone) { body() }
     }
 }
 
@@ -383,7 +416,13 @@ private func readText(_ payload: UnsafeMutableRawPointer?, _ byteIndex: UInt32, 
 }
 
 final class QueryCursor {
-    private let cursor: OpaquePointer = ts_query_cursor_new()
+    private let cursor: OpaquePointer
+
+    init() {
+        ce_tszone_install()
+        cursor = ts_query_cursor_new()
+    }
+
     deinit { ts_query_cursor_delete(cursor) }
 
     /// Calls `body` for each capture in `range`; `body` returns false to drop the rest of that match.
@@ -533,7 +572,8 @@ final class Grammar: @unchecked Sendable {
     }
 
     private static func load(key: String, _ fn: () -> OpaquePointer?, _ queries: [String], inline: Bool) -> Grammar? {
-        cache.withLock { cache in
+        ce_tszone_install()     // before the first tree-sitter call; trees come from grammars, so this covers parsing
+        return cache.withLock { cache in
             if let g = cache[key] { return g }
             guard let lang = fn() else { return nil }
             var source = queries.compactMap { ce_highlight_query($0).map { String(cString: $0) } }.joined(separator: "\n")

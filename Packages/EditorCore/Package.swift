@@ -21,7 +21,7 @@ let package = Package(
         .target(
             name: "EditorCore",
             dependencies: [
-                .product(name: "CPCRE2", package: "pcre2"), "CMapGuard",
+                .product(name: "CPCRE2", package: "pcre2"), "CMapGuard", "CTreeSitterZone",
                 .product(name: "TreeSitter", package: "tree-sitter"),
                 .product(name: "CTreeSitterGrammars", package: "tree-sitter-grammars"),
             ],
@@ -30,6 +30,8 @@ let package = Package(
         // SIGBUS guard for mapped files truncated by another process (PLAN 3.2). C: the handler must be
         // async-signal-safe.
         .target(name: "CMapGuard"),
+        // tree-sitter's own malloc zone, so pages freed with dropped syntax trees go back to the system (PLAN 3.12).
+        .target(name: "CTreeSitterZone", dependencies: [.product(name: "TreeSitter", package: "tree-sitter")]),
         // Hot-exit session store (PLAN 5). Separate target: it uses Foundation (property lists, bookmarks' Data),
         // which EditorCore avoids (PLAN 3.12).
         .target(name: "SessionCore", dependencies: ["EditorCore"], swiftSettings: [.swiftLanguageMode(.v6)]),

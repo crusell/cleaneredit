@@ -1,5 +1,6 @@
 @testable import EditorCore
 import Foundation
+import TreeSitter
 import XCTest
 
 final class HighlighterTests: XCTestCase {
@@ -157,6 +158,26 @@ final class HighlighterTests: XCTestCase {
         h.update(t)
         h.parseNow()
         XCTAssertEqual(h.kinds(in: 1..<5), [.builtin, .builtin, .builtin, .builtin])
+    }
+
+    /// A tree, its copies and its reparsed successors share one malloc zone of their own, which goes away with the
+    /// last of them; a fresh parse starts another zone.
+    func testTreesLiveInTheirOwnZone() throws {
+        func zoneName(_ t: SyntaxTree) -> String? {
+            malloc_zone_from_ptr(UnsafeRawPointer(t.pointer)).flatMap { malloc_get_zone_name($0) }.map { String(cString: $0) }
+        }
+        let t1 = PieceTree(Array("[1, 2]".utf8)), t2 = PieceTree(Array("[1, 2, 3]".utf8))
+        var tree: SyntaxTree? = try XCTUnwrap(Highlighter.parse(.json, t1, old: nil))
+        XCTAssertEqual(zoneName(tree!), "tree-sitter")
+        let edit = try XCTUnwrap(Highlighter.edit(from: t1, to: t2))
+        let next = try XCTUnwrap(Highlighter.parse(.json, t2, old: tree!.edited(edit)))
+        XCTAssertTrue(next.zone === tree!.zone)
+        weak let zone = tree!.zone
+        tree = nil
+        XCTAssertNotNil(zone, "still used by the reparsed tree")
+        XCTAssertFalse(ts_node_has_error(ts_tree_root_node(next.pointer)))
+        let fresh = try XCTUnwrap(Highlighter.parse(.json, t2, old: nil))
+        XCTAssertFalse(fresh.zone === next.zone)
     }
 
     // MARK: Detection
