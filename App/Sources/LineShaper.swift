@@ -13,8 +13,7 @@ struct TextStyle {
     let baseline: CGFloat
     let tabWidth: CGFloat
 
-    init(size: CGFloat = 13, scale: CGFloat) {
-        let ns = NSFont.monospacedSystemFont(ofSize: size, weight: .regular)
+    init(font ns: NSFont = .monospacedSystemFont(ofSize: 13, weight: .regular), scale: CGFloat) {
         font = ns as CTFont
         var glyph = CGGlyph(0)
         var zero: UniChar = 0x30
@@ -104,10 +103,14 @@ final class LineShaper {
 
     private static var byScale: [CGFloat: LineShaper] = [:]
 
-    /// The shaper for `scale`, shared by all editor views on screens of that scale.
+    /// The shaper for `scale` and the editor font in Settings, shared by all editor views on screens of that
+    /// scale. A font change replaces it (and empties the glyph atlas of the old font's glyphs).
     static func shared(scale: CGFloat) -> LineShaper {
-        if let s = byScale[scale] { return s }
-        let s = LineShaper(style: TextStyle(scale: scale))
+        let font = Preferences.editorFont
+        if let s = byScale[scale], CTFontCopyPostScriptName(s.style.font) as String == font.fontName,
+           CTFontGetSize(s.style.font) == font.pointSize { return s }
+        if byScale[scale] != nil { Renderer.shared?.atlas.purge() }
+        let s = LineShaper(style: TextStyle(font: font, scale: scale))
         byScale[scale] = s
         return s
     }

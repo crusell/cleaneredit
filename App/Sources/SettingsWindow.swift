@@ -113,8 +113,25 @@ final class GeneralPane: SettingsPane {
 @MainActor
 final class EditorPane: SettingsPane {
     let minimap = NSButton(checkboxWithTitle: "Show minimap", target: nil, action: nil)
+    let fontFamily = NSPopUpButton()
+    let fontSize = NSPopUpButton()
+    static let systemFontTitle = "SF Mono (System)"
 
     override func build() {
+        // First item: the system monospaced font (nil family); then the installed monospaced families.
+        fontFamily.addItem(withTitle: Self.systemFontTitle)
+        fontFamily.menu?.addItem(.separator())
+        fontFamily.addItems(withTitles: Preferences.monospacedFamilies())
+        fontFamily.target = self
+        fontFamily.action = #selector(fontFamilyChanged(_:))
+        fontFamily.setAccessibilityLabel("Editor font")
+        fontSize.addItems(withTitles: Preferences.fontSizes.map { "\(Int($0)) pt" })
+        fontSize.target = self
+        fontSize.action = #selector(fontSizeChanged(_:))
+        fontSize.setAccessibilityLabel("Editor font size")
+        stack.addArrangedSubview(NSStackView(views: [NSTextField(labelWithString: "Font:"), fontFamily, fontSize]))
+        stack.addArrangedSubview(note("Monospaced fonts installed on this Mac. Applies to every window."))
+        showFont()
         minimap.target = self
         minimap.action = #selector(minimapChanged(_:))
         minimap.state = Preferences.showMinimap ? .on : .off
@@ -125,7 +142,25 @@ final class EditorPane: SettingsPane {
     }
 
     @objc func minimapChanged(_ sender: NSButton) { Preferences.showMinimap = sender.state == .on }
-    @objc func preferencesChanged(_ note: Notification) { minimap.state = Preferences.showMinimap ? .on : .off }
+    @objc func fontFamilyChanged(_ sender: NSPopUpButton) {
+        Preferences.editorFontFamily = sender.indexOfSelectedItem == 0 ? nil : sender.titleOfSelectedItem
+    }
+    @objc func fontSizeChanged(_ sender: NSPopUpButton) {
+        Preferences.editorFontSize = Preferences.fontSizes[sender.indexOfSelectedItem]
+    }
+    @objc func preferencesChanged(_ note: Notification) {
+        minimap.state = Preferences.showMinimap ? .on : .off
+        showFont()
+    }
+
+    private func showFont() {
+        if let family = Preferences.editorFontFamily, fontFamily.indexOfItem(withTitle: family) > 0 {
+            fontFamily.selectItem(withTitle: family)
+        } else {
+            fontFamily.selectItem(at: 0)
+        }
+        fontSize.selectItem(at: Preferences.fontSizes.firstIndex(of: Preferences.editorFontSize) ?? 3)
+    }
 }
 
 @MainActor
