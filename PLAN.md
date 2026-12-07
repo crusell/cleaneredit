@@ -241,7 +241,7 @@ No helper tools beyond Sparkle's bundled XPC services. Hardened runtime on.
 
 ### Distribution checklist
 
-- **Direct (v1):** Developer ID signing, notarization and stapling, DMG. Sparkle 2 with EdDSA-signed appcast hosted on GitHub Releases/Pages; update check opt-in prompt on second launch.
+- **Direct (v1):** Developer ID signing, notarization and stapling, DMG. Sparkle 2 with EdDSA-signed appcast attached to each GitHub release (feed: `releases/latest/download/appcast.xml`); update check opt-in prompt on second launch.
 - `CFBundleDocumentTypes`: editor for `public.text` and common source types; alternate rank for `public.data` so any file can be opened without hijacking defaults.
 - Privacy manifest (`PrivacyInfo.xcprivacy`) declaring required-reason APIs actually used (file timestamps, `UserDefaults`, disk space). No tracking, no data collection; the only network traffic is the Sparkle update check.
 - No private APIs, no downloaded code. Keeps the App Store path open.

@@ -1,10 +1,7 @@
 #!/bin/bash
 # Builds the Developer ID-signed, sandboxed, hardened Release app (Distribution configuration, PLAN 4) into
-# build/release/CleanerEdit.app. Needs a "Developer ID Application" certificate in the keychain and:
-#   CE_TEAM_ID                 Apple Developer Team ID
-#   CE_FEED_URL                appcast URL, e.g. https://<owner>.github.io/CleanerEdit/appcast.xml
-#   CE_SPARKLE_PUBLIC_ED_KEY   public EdDSA key printed by Sparkle's generate_keys
-#   CE_SIGN_IDENTITY           optional: full identity name if the keychain has more than one Developer ID
+# build/release/CleanerEdit.app. Needs a "Developer ID Application" certificate in the keychain and the settings in
+# scripts/release/env.sh (CE_TEAM_ID, CE_FEED_URL, CE_SPARKLE_PUBLIC_ED_KEY, CE_SIGN_IDENTITY).
 # Usage: scripts/release/build-release.sh VERSION BUILD     e.g. 1.0.0 100 (BUILD must grow with every release)
 set -euo pipefail
 source "$(dirname "$0")/common.sh"

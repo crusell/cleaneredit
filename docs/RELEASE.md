@@ -1,7 +1,7 @@
 # Releasing CleanerEdit
 
-These are the steps that need a person: Apple credentials, a public repository, a clean machine, and a decision on
-the license. Everything that can run without credentials is already scripted and tested:
+These are the steps that need a person: the Sparkle key, Apple notarization, publishing, and a clean machine.
+Everything that can run without credentials is already scripted and tested:
 
 - `scripts/release/dry-run.sh` builds a DMG from the ad-hoc Release app, signs an appcast for it with a throwaway
   EdDSA key, and checks the signature. It last passed in Phase 9 (docs/phases/phase-9.md).
@@ -11,58 +11,42 @@ to ad-hoc signing.
 
 ## One-time setup
 
-1. **License.** Confirm MIT (PLAN.md section 10), or choose another license.
-   - Add `LICENSE` at the repository root.
-   - Update the license line in README.md and `NSHumanReadableCopyright` in `project.yml`.
-   - The acknowledgements need no change: `App/Resources/Acknowledgements.txt` covers the third-party code.
-2. **Apple Developer Program.** Use the account that will publish CleanerEdit.
-   - Note the **Team ID**: developer.apple.com › Membership details.
-3. **Developer ID Application certificate.** In Xcode › Settings › Accounts, select the team, then
-   Manage Certificates… › + › Developer ID Application. Check that it is in the keychain:
+The Developer ID certificate and the notarization profile are shared with CleanerShot and already in the login
+keychain. `scripts/release/env.sh` holds the release settings (team, signing identity, notary profile, feed URL,
+Sparkle key account); it contains no secrets.
+
+1. **Check the certificate and the notary profile.**
    ```
    security find-identity -v -p codesigning | grep "Developer ID Application"
+   xcrun notarytool history --keychain-profile cshot-notary
    ```
-   Back up the certificate and its private key (Keychain Access › Export, .p12) and store the backup offline.
-4. **Notarization credentials.**
-   1. Create an app-specific password at appleid.apple.com › Sign-In and Security.
-   2. Store it in a keychain profile:
-      ```
-      xcrun notarytool store-credentials cleaneredit --apple-id <apple-id> --team-id <TEAMID> --password <app-specific-password>
-      ```
-5. **Sparkle EdDSA key** (PLAN 4). Do this once and keep the key forever: an app can only take updates signed with
-   the key it shipped with.
+2. **Sparkle EdDSA key** (PLAN 4). Create it once and keep it forever: an installed app only accepts updates signed
+   with the key it shipped with. CleanerEdit has its own key, keychain account `cleaneredit`, separate from
+   CleanerShot's.
    1. Run `scripts/build.sh` once so SwiftPM fetches Sparkle's tools.
-   2. Generate the key:
+   2. Generate the key. The private half goes into the login keychain, and the command prints the public half:
       ```
-      build/DerivedData/SourcePackages/artifacts/sparkle/Sparkle/bin/generate_keys
+      build/DerivedData/SourcePackages/artifacts/sparkle/Sparkle/bin/generate_keys --account cleaneredit
       ```
-      The private key goes into the login keychain. The command prints the public key; keep it, it is
-      `CE_SPARKLE_PUBLIC_ED_KEY`.
-   3. Back up the private key and store the file offline, never in the repository:
+   3. Put the public key in `CE_SPARKLE_PUBLIC_ED_KEY` in `scripts/release/env.sh` and commit it.
+   4. Back up the private key outside the repository, for example in a password manager:
       ```
-      build/DerivedData/SourcePackages/artifacts/sparkle/Sparkle/bin/generate_keys -x sparkle-private-key.txt
+      build/DerivedData/SourcePackages/artifacts/sparkle/Sparkle/bin/generate_keys --account cleaneredit -x ~/Documents/cleaneredit-sparkle.key
       ```
    - `project.yml` uses the Phase 0 test key (`SPARKLE_PUBLIC_ED_KEY`) only for ad-hoc builds. The Distribution
-     configuration takes the key from `CE_SPARKLE_PUBLIC_ED_KEY`.
-6. **Public repository and hosting** (PLAN 4: GitHub Releases for the DMGs, GitHub Pages for the appcast).
-   1. Create the public GitHub repository and push `main`. This repository has no remote yet.
-   2. Enable GitHub Pages, for example from a `gh-pages` branch. The feed URL is then
-      `https://<owner>.github.io/CleanerEdit/appcast.xml`; it is `CE_FEED_URL`.
-   - The feed URL is built into every shipped app, so choose it carefully. Moving it later needs a release that
-     still reads the old feed.
-7. **Shell environment for releases**, for example in a file that is not committed:
-   ```
-   export CE_TEAM_ID=<TEAMID>
-   export CE_FEED_URL=https://<owner>.github.io/CleanerEdit/appcast.xml
-   export CE_SPARKLE_PUBLIC_ED_KEY=<public key from generate_keys>
-   export CE_SIGN_IDENTITY="Developer ID Application: <Name> (<TEAMID>)"
-   export CE_NOTARY_PROFILE=cleaneredit
-   ```
+     configuration takes `CE_SPARKLE_PUBLIC_ED_KEY`.
+3. **Update feed.** Every release attaches its `appcast.xml`, so the app reads
+   `https://github.com/crusell/cleaneredit/releases/latest/download/appcast.xml` (`CE_FEED_URL`). No GitHub Pages
+   is needed. This URL is built into every shipped app; moving it later needs a release that still reads the old
+   feed.
 
 ## Each release
 
 Choose `VERSION`, for example `1.0.0`, and `BUILD`, an integer that is larger than the previous release's.
-Sparkle compares `BUILD`.
+Sparkle compares `BUILD`. Load the release settings in the shell first:
+```
+source scripts/release/env.sh
+```
 
 1. **Release gate.** Run everything on the reference machine (PLAN 7: base Apple-silicon MacBook Air), signed in,
    with the screen unlocked. A locked screen makes the frame measurements fall back to offscreen rendering. A
@@ -92,25 +76,24 @@ Sparkle compares `BUILD`.
    scripts/release/notarize.sh build/release/updates/CleanerEdit-VERSION.dmg
    ```
    This waits for Apple, staples the ticket, and checks the app inside with `spctl`. If notarization fails, run
-   `xcrun notarytool log <submission-id> --keychain-profile cleaneredit` to see why.
+   `xcrun notarytool log <submission-id> --keychain-profile cshot-notary` to see why.
 5. **Release notes.** Write `build/release/updates/CleanerEdit-VERSION.md`. Sparkle shows it in the update dialog.
-6. **Appcast.**
-   1. Put the currently published `appcast.xml` into `build/release/updates/`, so earlier entries are kept.
-   2. Generate the new appcast:
-      ```
-      CE_DOWNLOAD_URL_PREFIX=https://github.com/<owner>/CleanerEdit/releases/download/vVERSION/ \
-        scripts/release/make-appcast.sh build/release/updates
-      ```
-   - `generate_appcast` signs the new DMG with the private key from the keychain, or from `CE_ED_KEY_FILE`.
+6. **Appcast.** It lists only this release; older releases keep their own appcast.
+   ```
+   CE_DOWNLOAD_URL_PREFIX=https://github.com/crusell/cleaneredit/releases/download/vVERSION/ \
+     scripts/release/make-appcast.sh build/release/updates
+   ```
+   - `generate_appcast` signs the DMG with the `cleaneredit` key from the keychain.
    - It refuses to sign if the app's `SUPublicEDKey` does not match that key.
-7. **Publish.** Upload the DMG before the appcast. Otherwise apps can find an update they cannot download yet.
+7. **Publish.** Tag the release and attach the DMG, a copy named `CleanerEdit.dmg` and the appcast. The copy keeps
+   `https://github.com/crusell/cleaneredit/releases/latest/download/CleanerEdit.dmg` pointing at the newest release.
    ```
+   cp build/release/updates/CleanerEdit-VERSION.dmg build/release/CleanerEdit.dmg
    git tag vVERSION && git push origin vVERSION
-   gh release create vVERSION build/release/updates/CleanerEdit-VERSION.dmg \
-     --notes-file build/release/updates/CleanerEdit-VERSION.md
+   gh release create vVERSION --latest --notes-file build/release/updates/CleanerEdit-VERSION.md \
+     build/release/updates/CleanerEdit-VERSION.dmg build/release/CleanerEdit.dmg build/release/updates/appcast.xml
    ```
-   Then publish `build/release/updates/appcast.xml` to GitHub Pages (the `gh-pages` branch) at the `CE_FEED_URL`
-   path.
+   Installed apps see the update as soon as the release is published as latest.
 8. **Check on a clean machine** (PLAN 8 Phase 9 exit criterion). Use a fresh macOS 26 install or VM that never had
    CleanerEdit or Xcode.
    1. Download the DMG from the release page in Safari, open it, and drag CleanerEdit to Applications.

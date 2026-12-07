@@ -1,7 +1,7 @@
 #!/bin/bash
 # Notarizes a signed DMG (or zip) with Apple and staples the ticket (PLAN 4). Needs a notarytool keychain profile:
 #   xcrun notarytool store-credentials "$CE_NOTARY_PROFILE" --apple-id ... --team-id ... --password <app-specific>
-# Usage: CE_NOTARY_PROFILE=cleaneredit scripts/release/notarize.sh build/release/CleanerEdit-1.0.0.dmg
+# Usage (after `source scripts/release/env.sh`): scripts/release/notarize.sh build/release/CleanerEdit-1.0.0.dmg
 set -euo pipefail
 source "$(dirname "$0")/common.sh"
 FILE=$(abspath "${1:?usage: notarize.sh FILE.dmg}")
