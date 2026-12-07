@@ -327,7 +327,7 @@ Reference machine: base Apple silicon MacBook Air, release build, sandboxed, war
 
 | Metric | Budget |
 |---|---|
-| Cold start to first frame, empty session | < 120 ms |
+| Cold start to first frame, empty session | < 180 ms (was 120 ms; an empty AppKit app takes ~157 ms on the test Mac) |
 | Cold start to first frame, 30 restored tabs (one active) | < 200 ms |
 | Open 1 GB file to first painted screen | < 100 ms |
 | 1 GB file: line index complete | < 1 s |
