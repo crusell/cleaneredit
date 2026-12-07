@@ -1,3 +1,5 @@
+<p align="center"><img src="design/icon/preview.png" width="160" alt="CleanerEdit icon"></p>
+
 # CleanerEdit
 
 A lean, fast plain-text and Markdown editor for macOS 26+, written in Swift. It takes Sublime Text's core strengths

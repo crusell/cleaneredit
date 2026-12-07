@@ -41,6 +41,7 @@ targets:
       # PrivacyInfo.xcprivacy (PLAN 4) and Acknowledgements.txt (scripts/gen-acknowledgements.sh).
       - path: App/Resources
         buildPhase: resources
+      - path: App/Assets.xcassets
     dependencies:
       - package: EditorCore
         product: EditorCore
@@ -53,6 +54,7 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: org.cleaneredit.CleanerEdit
         PRODUCT_NAME: CleanerEdit
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         MARKETING_VERSION: "0.0.1"
         CURRENT_PROJECT_VERSION: "1"
         ENABLE_HARDENED_RUNTIME: YES
