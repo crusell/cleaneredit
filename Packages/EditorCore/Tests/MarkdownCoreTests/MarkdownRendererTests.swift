@@ -53,7 +53,8 @@ func specExamples(_ file: String) throws -> [SpecExample] {
         var failures: [String] = []
         for e in examples {
             let exts = Array(Set(extensions + e.extensions.filter { $0 != "footnotes" }))
-            let got = MarkdownRenderer.html(e.markdown, extensions: exts, footnotes: footnotes || e.extensions.contains("footnotes"))
+            let got = MarkdownRenderer.html(e.markdown, extensions: exts, footnotes: footnotes || e.extensions.contains("footnotes"),
+                                            hardBreaks: false)
             // cmark-gfm's runner: "<IGNORE>" examples only have to not crash.
             if got != e.html && e.html.trimmingCharacters(in: .whitespacesAndNewlines) != "<IGNORE>" { failures.append("#\(e.number) (line \(e.line)): expected \(e.html.debugDescription), got \(got.debugDescription)") }
         }
@@ -81,6 +82,11 @@ func specExamples(_ file: String) throws -> [SpecExample] {
 }
 
 @Suite struct MarkdownBlockTests {
+    @Test func singleLineBreaksShowAsBreaks() {
+        #expect(MarkdownRenderer.html("one\ntwo\n") == "<p>one<br />\ntwo</p>\n")
+        #expect(MarkdownRenderer.html("one\ntwo\n", hardBreaks: false) == "<p>one\ntwo</p>\n")
+    }
+
     @Test func blocksCarrySourceLines() {
         let md = "# Title\n\nPara one\nstill one\n\n- a\n- b\n\n```\ncode\n```\n"
         let b = MarkdownRenderer.blocks(Array(md.utf8))
