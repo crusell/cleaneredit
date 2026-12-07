@@ -24,7 +24,9 @@ final class Bench {
         // A locked screen is never composited: no display passes, no present timestamps. Measure offscreen then.
         let locked = (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool ?? false
         screenLocked = locked
+        // CE_BENCH_OFFSCREEN=1 too: Screen Sharing sessions give no usable present timestamps (scripts/perf-gate.sh).
         EditorView.renderOffscreen = locked || CommandLine.arguments.contains("--offscreen")
+            || ProcessInfo.processInfo.environment["CE_BENCH_OFFSCREEN"] == "1"
         // Default settings, not the user's (minimap, folder excludes): the Release build shares the installed app's
         // defaults. Set before any window reads them.
         let suite = "org.cleaneredit.CleanerEdit.bench"
@@ -74,6 +76,15 @@ final class Bench {
             }
         }
         drawFirstFrameIfOffscreen(empty)
+        // Run from a shell, the app is not activated: its window opens behind others, is occluded, and occluded
+        // windows do not draw (MainWindowController.isHiddenFromScreen). Put it in front so frames are presented.
+        if !EditorView.renderOffscreen, let w = app.currentWindow?.window {
+            NSApp.activate(ignoringOtherApps: true)
+            w.orderFrontRegardless()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                Report.emit("windowVisible", ["visible": w.occlusionState.contains(.visible)])
+            }
+        }
     }
 
     /// Offscreen runs get no display pass from AppKit, so the first frame is drawn directly.
