@@ -29,6 +29,36 @@ final class EditorViewTests: XCTestCase {
         XCTAssertEqual(EditorView.framesEncoded, before + 1)
     }
 
+    func testLineNumberGutter() throws {
+        let v = try makeView((1...1500).map { "line \($0)" }.joined(separator: "\n"))
+        let theme = EditorView.Theme.current(dark: true)
+        let plain = v.buildQuads(theme: theme).count
+        XCTAssertEqual(v.gutterWidth, 0)
+        XCTAssertEqual(v.textInset, EditorView.textPadding)
+        v.showLineNumbers = true
+        let numbered = v.buildQuads(theme: theme).count
+        XCTAssertEqual(v.gutterWidth, 5 * v.style.advance + EditorView.textPadding)   // 4 digits and a space
+        XCTAssertEqual(v.textInset, v.gutterWidth + EditorView.textPadding)
+        // Every visible row gets its number: "1".."9" one glyph, "10".. two, plus the gutter background.
+        XCTAssertGreaterThan(numbered, plain + v.rows.count)
+        // A point just right of the gutter is in the text: column 2 of line 3; one in the gutter is the line start.
+        XCTAssertEqual(v.byteOffset(at: NSPoint(x: v.textInset + v.style.advance * 2 + 1, y: v.style.rowHeight * 2.5)),
+                       v.tree.lineStart(2) + 2)
+        XCTAssertEqual(v.byteOffset(at: NSPoint(x: 4, y: v.style.rowHeight * 2.5)), v.tree.lineStart(2))
+        v.showLineNumbers = false
+        XCTAssertEqual(v.gutterWidth, 0)
+    }
+
+    func testScrollerHiddenWhileTheDocumentFits() throws {
+        let v = try makeView("one\ntwo")
+        let scroller = try XCTUnwrap(v.subviews.compactMap { $0 as? NSScroller }.first)
+        XCTAssertTrue(scroller.isHidden)
+        v.buffer.setCaret(v.tree.byteCount)
+        v.insertText(String(repeating: "\nmore", count: 100), replacementRange: NSRange(location: NSNotFound, length: 0))
+        v.renderFrame()
+        XCTAssertFalse(scroller.isHidden)
+    }
+
     func testLayoutRowsFollowLines() throws {
         let v = try makeView("one\r\ntwo\n\nthree")
         XCTAssertEqual(v.rows.map(\.lineStart), [0, 5, 9, 10])

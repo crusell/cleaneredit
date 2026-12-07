@@ -113,6 +113,7 @@ final class GeneralPane: SettingsPane {
 @MainActor
 final class EditorPane: SettingsPane {
     let minimap = NSButton(checkboxWithTitle: "Show minimap", target: nil, action: nil)
+    let lineNumbers = NSButton(checkboxWithTitle: "Show line numbers", target: nil, action: nil)
     let fontFamily = NSPopUpButton()
     let fontSize = NSPopUpButton()
     static let systemFontTitle = "SF Mono (System)"
@@ -137,11 +138,17 @@ final class EditorPane: SettingsPane {
         minimap.state = Preferences.showMinimap ? .on : .off
         stack.addArrangedSubview(minimap)
         stack.addArrangedSubview(note("An overview strip on the right edge of every editor. Also in View › Show Minimap."))
+        lineNumbers.target = self
+        lineNumbers.action = #selector(lineNumbersChanged(_:))
+        lineNumbers.state = Preferences.showLineNumbers ? .on : .off
+        stack.addArrangedSubview(lineNumbers)
+        stack.addArrangedSubview(note("A column of line numbers on the left. Also in View › Show Line Numbers."))
         NotificationCenter.default.addObserver(self, selector: #selector(preferencesChanged(_:)),
                                                name: Preferences.didChange, object: nil)
     }
 
     @objc func minimapChanged(_ sender: NSButton) { Preferences.showMinimap = sender.state == .on }
+    @objc func lineNumbersChanged(_ sender: NSButton) { Preferences.showLineNumbers = sender.state == .on }
     @objc func fontFamilyChanged(_ sender: NSPopUpButton) {
         Preferences.editorFontFamily = sender.indexOfSelectedItem == 0 ? nil : sender.titleOfSelectedItem
     }
@@ -150,6 +157,7 @@ final class EditorPane: SettingsPane {
     }
     @objc func preferencesChanged(_ note: Notification) {
         minimap.state = Preferences.showMinimap ? .on : .off
+        lineNumbers.state = Preferences.showLineNumbers ? .on : .off
         showFont()
     }
 

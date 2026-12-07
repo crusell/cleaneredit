@@ -101,7 +101,7 @@ final class MultiCursorViewTests: XCTestCase {
         let v = try makeView("abcdef\nabcdef\nabcdef")
         let rowH = v.style.rowHeight, adv = v.style.advance
         func point(_ col: CGFloat, _ row: CGFloat) -> NSPoint {
-            v.convert(NSPoint(x: EditorView.textInset + adv * col + 1, y: rowH * row + rowH / 2), to: nil)
+            v.convert(NSPoint(x: v.textInset + adv * col + 1, y: rowH * row + rowH / 2), to: nil)
         }
         func event(_ type: NSEvent.EventType, _ p: NSPoint, _ flags: NSEvent.ModifierFlags) -> NSEvent {
             NSEvent.mouseEvent(with: type, location: p, modifierFlags: flags, timestamp: 0, windowNumber: 0, context: nil,
@@ -262,6 +262,20 @@ final class FindReplacePaletteTests: XCTestCase {
         wc.selectAllMatches(nil)
         wait { doc.buffer.selections.count == 3 }
         XCTAssertEqual(doc.buffer.selections.all.map(\.range), [0..<2, 3..<5, 9..<11])
+    }
+
+    func testClickOutsidePaletteClosesIt() throws {
+        _ = try open("a.txt", "abc")
+        wc.showCommandPalette(nil)
+        let palette = try XCTUnwrap(wc.window?.contentView?.subviews.compactMap { $0 as? CommandPalette }.first)
+        func click(_ p: NSPoint) -> NSEvent {
+            NSEvent.mouseEvent(with: .leftMouseDown, location: p, modifierFlags: [], timestamp: 0,
+                               windowNumber: wc.window!.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+        }
+        wc.closePaletteIfOutside(click(NSPoint(x: palette.frame.midX, y: palette.frame.midY)))
+        XCTAssertTrue(wc.isPaletteVisible)
+        wc.closePaletteIfOutside(click(NSPoint(x: 5, y: 5)))
+        XCTAssertFalse(wc.isPaletteVisible)
     }
 
     func testPaletteGoToLineCommandsAndTabs() throws {

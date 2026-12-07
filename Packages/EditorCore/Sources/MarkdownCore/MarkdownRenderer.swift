@@ -19,6 +19,8 @@ public struct MarkdownBlock: Equatable, Sendable {
 /// Markdown to HTML with cmark-gfm: CommonMark plus tables, strikethrough, autolinks, task lists, footnotes and
 /// the tag filter (PLAN 6). Raw HTML is passed through (`CMARK_OPT_UNSAFE`): the preview runs no page script and
 /// blocks remote loads, and the tag filter escapes `<script>`, `<iframe>` and the other tags GitHub filters.
+/// By default a single line break inside a paragraph shows as a line break (`hardBreaks`), as in GitHub comments,
+/// instead of being joined into one line as strict CommonMark does.
 public enum MarkdownRenderer {
     /// The GFM extensions the preview uses.
     public static let gfmExtensions = ["table", "strikethrough", "autolink", "tagfilter", "tasklist"]
@@ -30,9 +32,10 @@ public enum MarkdownRenderer {
 
     /// The document as top-level blocks. Their HTML concatenated is the whole document's HTML.
     public static func blocks(_ text: UnsafeRawBufferPointer, extensions: [String] = gfmExtensions,
-                              footnotes: Bool = true) -> [MarkdownBlock] {
+                              footnotes: Bool = true, hardBreaks: Bool = true) -> [MarkdownBlock] {
         precondition(registered)
         var options = CMARK_OPT_UNSAFE | CMARK_OPT_VALIDATE_UTF8
+        if hardBreaks { options |= CMARK_OPT_HARDBREAKS }
         if footnotes { options |= CMARK_OPT_FOOTNOTES }
         guard let parser = cmark_parser_new(options) else { return [] }
         defer { cmark_parser_free(parser) }
@@ -68,13 +71,15 @@ public enum MarkdownRenderer {
         return out
     }
 
-    public static func blocks(_ bytes: [UInt8], extensions: [String] = gfmExtensions, footnotes: Bool = true) -> [MarkdownBlock] {
-        bytes.withUnsafeBytes { blocks($0, extensions: extensions, footnotes: footnotes) }
+    public static func blocks(_ bytes: [UInt8], extensions: [String] = gfmExtensions, footnotes: Bool = true,
+                              hardBreaks: Bool = true) -> [MarkdownBlock] {
+        bytes.withUnsafeBytes { blocks($0, extensions: extensions, footnotes: footnotes, hardBreaks: hardBreaks) }
     }
 
     /// The whole document's HTML (the blocks concatenated).
-    public static func html(_ text: String, extensions: [String] = gfmExtensions, footnotes: Bool = true) -> String {
-        blocks(Array(text.utf8), extensions: extensions, footnotes: footnotes).map(\.html).joined()
+    public static func html(_ text: String, extensions: [String] = gfmExtensions, footnotes: Bool = true,
+                            hardBreaks: Bool = true) -> String {
+        blocks(Array(text.utf8), extensions: extensions, footnotes: footnotes, hardBreaks: hardBreaks).map(\.html).joined()
     }
 
     private static func render(_ node: UnsafeMutablePointer<cmark_node>, _ options: Int32, _ exts: UnsafeMutablePointer<cmark_llist>?) -> String {

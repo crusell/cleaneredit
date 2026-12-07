@@ -4,6 +4,7 @@ import AppKit
 @MainActor
 enum Preferences {
     static let showMinimapKey = "ShowMinimap"
+    static let showLineNumbersKey = "ShowLineNumbers"
     static let openInNewWindowKey = "OpenInNewWindow"
     /// Folder exclude list, gitignore syntax (PLAN 3.11); used by folders opened afterwards.
     static let folderExcludesKey = "FolderExcludePatterns"
@@ -21,6 +22,12 @@ enum Preferences {
     static var showMinimap: Bool {
         get { defaults.bool(forKey: showMinimapKey) }
         set { set(newValue, showMinimapKey) }
+    }
+
+    /// Line numbers in a gutter on the left of every editor, default off.
+    static var showLineNumbers: Bool {
+        get { defaults.bool(forKey: showLineNumbersKey) }
+        set { set(newValue, showLineNumbersKey) }
     }
 
     /// Files and folders opened from Finder, the Dock or the Open panels go to a new window instead of the
