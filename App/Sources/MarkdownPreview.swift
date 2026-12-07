@@ -341,7 +341,7 @@ final class MarkdownPreview: NSView, WKNavigationDelegate {
             s += "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src ce-file: data:; "
             s += "media-src ce-file: data:; style-src 'unsafe-inline'; font-src ce-file: data:\">"
         }
-        s += "<meta name=\"color-scheme\" content=\"light dark\"><style>\(css)</style></head><body><article id=\"ce\">"
+        s += "<meta name=\"color-scheme\" content=\"light dark\"><style>\(MarkdownPage.css)</style></head><body><article id=\"ce\">"
         for b in blocks { s += blockHTML(b) }
         return s + "</article></body></html>"
     }
@@ -417,34 +417,6 @@ final class MarkdownPreview: NSView, WKNavigationDelegate {
         }, 16);
       }, { passive: true });
     })();
-    """
-
-    static let css = """
-    :root { color-scheme: light dark; --fg: #1f2328; --muted: #59636e; --border: #d1d9e0; --code: #f6f8fa; --link: #0969da; }
-    @media (prefers-color-scheme: dark) {
-      :root { --fg: #f0f6fc; --muted: #9198a1; --border: #3d444d; --code: #151b23; --link: #4493f8; }
-      body { background: #0d1117; }
-    }
-    body { margin: 0; padding: 20px 28px 40vh; font: 15px/1.6 -apple-system, system-ui, sans-serif; color: var(--fg);
-           word-wrap: break-word; }
-    article { max-width: 860px; margin: 0 auto; }
-    h1, h2, h3, h4, h5, h6 { margin: 1.4em 0 0.6em; line-height: 1.25; font-weight: 600; }
-    h1 { font-size: 2em; border-bottom: 1px solid var(--border); padding-bottom: .3em; }
-    h2 { font-size: 1.5em; border-bottom: 1px solid var(--border); padding-bottom: .3em; }
-    h3 { font-size: 1.25em; } h4 { font-size: 1em; } h5 { font-size: .875em; } h6 { font-size: .85em; color: var(--muted); }
-    .b:first-child > :first-child { margin-top: 0; }
-    p, ul, ol, blockquote, pre, table { margin: 0 0 1em; }
-    a { color: var(--link); text-decoration: none; } a:hover { text-decoration: underline; }
-    code, pre { font: 0.875em/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; background: var(--code); border-radius: 6px; }
-    code { padding: .2em .4em; }
-    pre { padding: 14px 16px; overflow: auto; } pre code { padding: 0; background: none; font-size: 1em; }
-    blockquote { padding: 0 1em; color: var(--muted); border-left: .25em solid var(--border); margin-left: 0; }
-    table { border-collapse: collapse; display: block; overflow: auto; }
-    th, td { border: 1px solid var(--border); padding: 6px 13px; } th { font-weight: 600; }
-    img { max-width: 100%; }
-    hr { border: 0; height: .25em; background: var(--border); margin: 1.5em 0; }
-    ul.contains-task-list, li.task-list-item { list-style: none; } li.task-list-item input { margin: 0 .3em 0 -1.4em; }
-    .footnotes { font-size: .875em; color: var(--muted); border-top: 1px solid var(--border); padding-top: 1em; }
     """
 }
 

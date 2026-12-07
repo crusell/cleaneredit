@@ -20,6 +20,7 @@ responsive with huge files, and use little memory.
 - **Folders:** sidebar, find and replace in files, live updates through FSEvents.
 - **Syntax highlighting** with tree-sitter for 22 languages.
 - **Markdown:** editing aids and a live preview. The preview never loads remote content.
+- **Quick Look:** press Space on a Markdown file in Finder to see it rendered.
 - **Multiple windows.** Tabs can be dragged between windows.
 - **Open from Finder:** Services › Open in CleanerEdit on any selected files or folders. Give it a shortcut in
   System Settings › Keyboard › Keyboard Shortcuts › Services.
@@ -77,6 +78,7 @@ PCRE2 and the tree-sitter grammars are vendored under `Vendor/`, with their lice
   - `Sources/`: windows, editor view, Metal renderer, text input, sidebar, preview, settings, benchmarks.
   - `Tests/`, `PerfTests/`: the app's tests.
   - `Resources/`: privacy manifest and acknowledgements.
+  - `QuickLook/`: the Quick Look extension for Markdown files.
 - `Packages/EditorCore/`: the core, a Swift package that avoids Foundation on hot paths.
   - piece tree and line index;
   - search (memchr, PCRE2);
