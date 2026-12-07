@@ -24,6 +24,7 @@ responsive with huge files, and use little memory.
 - **Open from Finder:** Services › Open in CleanerEdit on any selected files or folders. Give it a shortcut in
   System Settings › Keyboard › Keyboard Shortcuts › Services.
 - **Line numbers** (optional), and a Markdown preview that keeps single line breaks.
+- **Word wrap:** View › Word Wrap per document, on by default for Markdown.
 - **Fonts:** pick any monospaced font and size in Settings › Editor. SF Mono is the default.
 - **Accessibility:** VoiceOver text area over a sliding window around the caret, and accessible tabs.
 - **Sandboxed** (App Sandbox, hardened runtime). Updates come through Sparkle 2 (EdDSA-signed appcast, opt-in
@@ -46,14 +47,14 @@ and release steps in [docs/RELEASE.md](docs/RELEASE.md).
 
 Requirements:
 
-- macOS 26 and Xcode 27 (Swift 6.4).
+- macOS 26 and Xcode 26.6 or later (CI builds with the newest Xcode on GitHub's macOS 26 runners).
 - [XcodeGen](https://github.com/yonaskolb/XcodeGen). The Xcode project is generated from `project.yml` and is not
   committed.
 
 | Command | What it does |
 |---|---|
 | `scripts/build.sh [Debug\|Release]` | Generates the project and builds an ad-hoc signed, sandboxed app into `build/DerivedData/Build/Products/<config>/CleanerEdit.app` |
-| `scripts/test.sh [--perf]` | Runs the Swift package tests (`swift test`) and the app's hosted tests (`xcodebuild test`). `--perf` also runs the EditorCore benchmarks |
+| `scripts/test.sh [--perf]` | Runs the Swift package tests (`swift test`) and the app's hosted tests (`xcodebuild test`). `--perf` also runs the EditorCore benchmarks. CI runs it on every push and pull request |
 | `scripts/gen-fixtures.sh` | Writes the large test fixtures (about 6 GB) to `Fixtures/`, which is gitignored |
 | `scripts/perf-gate.sh` | The release performance gate: measures the whole PLAN 7 budget table and writes `docs/perf-results.md` |
 | `scripts/soak.sh [seconds]` | Soak test: scripted editing for 8 hours by default, and checks that the footprint stays flat |
