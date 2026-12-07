@@ -8,4 +8,4 @@ export CE_FEED_URL=https://github.com/crusell/cleaneredit/releases/latest/downlo
 # Keychain account of the private EdDSA key (generate_keys --account cleaneredit).
 export CE_SPARKLE_ACCOUNT=cleaneredit
 # Public half printed by generate_keys. Set it once the key exists; build-release.sh refuses to build without it.
-export CE_SPARKLE_PUBLIC_ED_KEY=
+export CE_SPARKLE_PUBLIC_ED_KEY=gAsNd2XqwNxh2HaT+SR5Q2GnGBw+5GS+hc/TVBS982w=
