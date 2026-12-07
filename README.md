@@ -28,14 +28,19 @@ and leaves out the rest. The design is in [PLAN.md](PLAN.md). What each phase bu
 
 Not included: plugins, git integration, LSP, or anything else that would cost startup time or memory.
 
+## Download
+
+[Download the latest CleanerEdit](https://github.com/crusell/cleaneredit/releases/latest/download/CleanerEdit.dmg)
+(signed and notarized, macOS 26 or later). The app updates itself through Sparkle.
+
 ## Status
 
-Phases 0 to 9 of PLAN.md are implemented. Release signing (Developer ID), notarization and a public repository
-still need a person with the credentials; [docs/RELEASE.md](docs/RELEASE.md) has the exact steps. The latest
-performance gate results are in [docs/perf-results.md](docs/perf-results.md).
+Phases 0 to 9 of PLAN.md are implemented, and 0.1.0 is the first release. Performance work continues: the latest
+gate results are in [docs/perf-results.md](docs/perf-results.md). Release steps are in
+[docs/RELEASE.md](docs/RELEASE.md).
 
-License: not decided yet. MIT is proposed (PLAN.md section 10). Third-party licenses are listed in the app under
-Settings › Acknowledgements and in `App/Resources/Acknowledgements.txt`.
+License: MIT ([LICENSE](LICENSE)). Third-party licenses are listed in the app under Settings › Acknowledgements and
+in `App/Resources/Acknowledgements.txt`.
 
 ## Building
 

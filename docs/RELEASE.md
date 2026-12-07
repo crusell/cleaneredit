@@ -85,13 +85,14 @@ source scripts/release/env.sh
    ```
    - `generate_appcast` signs the DMG with the `cleaneredit` key from the keychain.
    - It refuses to sign if the app's `SUPublicEDKey` does not match that key.
-7. **Publish.** Tag the release and attach the DMG, a copy named `CleanerEdit.dmg` and the appcast. The copy keeps
+7. **Publish.** Tag the release and attach the DMG, its release notes, a copy named `CleanerEdit.dmg` and the appcast. The copy keeps
    `https://github.com/crusell/cleaneredit/releases/latest/download/CleanerEdit.dmg` pointing at the newest release.
    ```
    cp build/release/updates/CleanerEdit-VERSION.dmg build/release/CleanerEdit.dmg
    git tag vVERSION && git push origin vVERSION
    gh release create vVERSION --latest --notes-file build/release/updates/CleanerEdit-VERSION.md \
-     build/release/updates/CleanerEdit-VERSION.dmg build/release/CleanerEdit.dmg build/release/updates/appcast.xml
+     build/release/updates/CleanerEdit-VERSION.dmg build/release/updates/CleanerEdit-VERSION.md \
+     build/release/CleanerEdit.dmg build/release/updates/appcast.xml
    ```
    Installed apps see the update as soon as the release is published as latest.
 8. **Check on a clean machine** (PLAN 8 Phase 9 exit criterion). Use a fresh macOS 26 install or VM that never had

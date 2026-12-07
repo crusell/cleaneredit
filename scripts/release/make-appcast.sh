@@ -17,7 +17,8 @@ KEY=()
 if [[ -n "${CE_ED_KEY_FILE:-}" ]]; then KEY=(--ed-key-file "$CE_ED_KEY_FILE")
 else need_env CE_SPARKLE_ACCOUNT; KEY=(--account "$CE_SPARKLE_ACCOUNT"); fi
 # ${KEY[@]+...}: bash 3.2 (macOS /bin/bash) treats an empty array as unbound under set -u.
+# Release notes (.md) are uploaded next to the DMG, so they share its URL prefix.
 "$SPARKLE_BIN/generate_appcast" ${KEY[@]+"${KEY[@]}"} --download-url-prefix "$CE_DOWNLOAD_URL_PREFIX" \
-  --maximum-deltas 0 "$DIR"
+  --release-notes-url-prefix "$CE_DOWNLOAD_URL_PREFIX" --maximum-deltas 0 "$DIR"
 grep -q 'sparkle:edSignature' "$DIR/appcast.xml" || { echo "error: appcast has no EdDSA signatures" >&2; exit 1; }
 echo "Wrote $DIR/appcast.xml"
