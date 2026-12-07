@@ -292,6 +292,18 @@ final class EditorView: NSView {
         updateDrawableSize()
     }
 
+    /// The editor font changed in Settings.
+    func updateFont() {
+        let s = LineShaper.shared(scale: shaperScale)
+        guard s !== shaper else { return }
+        shaper = s
+        rows = []
+        cachedInputWindow = nil
+        resnapAnchor()
+        needsDisplay = true
+        onStateChange?()
+    }
+
     override func viewDidChangeBackingProperties() {
         super.viewDidChangeBackingProperties()
         if shaperScale != scale {

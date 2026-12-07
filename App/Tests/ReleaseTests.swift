@@ -84,6 +84,23 @@ final class ReleaseTests: XCTestCase {
 
     // MARK: Settings
 
+    func testEditorFontSettingAndSharedShaper() {
+        XCTAssertNil(Preferences.editorFontFamily)
+        XCTAssertEqual(Preferences.editorFontSize, 13)
+        XCTAssertTrue(Preferences.editorFont.isFixedPitch)
+        let before = LineShaper.shared(scale: 2)
+        Preferences.editorFontFamily = "Menlo"
+        Preferences.editorFontSize = 99
+        XCTAssertEqual(Preferences.editorFontSize, 28, "clamped to the largest size")
+        XCTAssertEqual(Preferences.editorFont.familyName, "Menlo")
+        let after = LineShaper.shared(scale: 2)
+        XCTAssertFalse(before === after, "a font change replaces the shared shaper")
+        XCTAssertEqual(CTFontGetSize(after.style.font), 28)
+        Preferences.editorFontFamily = "No Such Font"
+        XCTAssertTrue(Preferences.editorFont.isFixedPitch, "a missing family falls back to the system font")
+        XCTAssertTrue(Preferences.monospacedFamilies().contains("Menlo"))
+    }
+
     func testOpenInNewWindowSettingAndOption() {
         XCTAssertFalse(Preferences.openInNewWindow)
         XCTAssertFalse(Preferences.opensInNewWindow(optionHeld: false))
