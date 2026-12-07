@@ -55,8 +55,8 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: org.cleaneredit.CleanerEdit
         PRODUCT_NAME: CleanerEdit
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
-        MARKETING_VERSION: "0.1.2"
-        CURRENT_PROJECT_VERSION: "3"
+        MARKETING_VERSION: "0.1.3"
+        CURRENT_PROJECT_VERSION: "4"
         ENABLE_HARDENED_RUNTIME: YES
         # Shipping entitlements (PLAN 4) are App/CleanerEdit.entitlements (Distribution). Ad-hoc builds use
         # App/CleanerEdit-AdHoc.entitlements: the same plus disable-library-validation, because an ad-hoc app
