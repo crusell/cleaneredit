@@ -124,6 +124,8 @@ enum MainMenu {
         view.addItem(withTitle: "Show Sidebar", action: #selector(MainWindowController.toggleSidebar(_:)),
                      keyEquivalent: "s").keyEquivalentModifierMask = [.command, .control]
         view.addItem(withTitle: "Show Minimap", action: #selector(MainWindowController.toggleMinimap(_:)), keyEquivalent: "")
+        view.addItem(withTitle: "Show Line Numbers", action: #selector(MainWindowController.toggleLineNumbers(_:)),
+                     keyEquivalent: "")
         view.addItem(withTitle: "Show Markdown Preview", action: #selector(MainWindowController.toggleMarkdownPreview(_:)),
                      keyEquivalent: "p").keyEquivalentModifierMask = [.command, .option]
         // Syntax (PLAN 3.7): Automatic follows detection; tags are -2 Automatic, -1 Plain Text, else the language.

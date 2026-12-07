@@ -163,9 +163,9 @@ extension EditorView: @MainActor NSTextInputClient {
         let w = inputWindow()
         let offset = w.byteOffset(forUTF16: range.location)
         actualRange?.pointee = range
-        var rect = NSRect(x: Self.textInset, y: 0, width: 0, height: style.rowHeight)
+        var rect = NSRect(x: textInset, y: 0, width: 0, height: style.rowHeight)
         if let r = row(containing: offset) {
-            rect.origin = NSPoint(x: Self.textInset + docX(r, offset) - scrollX, y: r.y)
+            rect.origin = NSPoint(x: textInset + docX(r, offset) - scrollX, y: r.y)
             let endOffset = w.byteOffset(forUTF16: range.location + range.length)
             if endOffset <= r.lineEnd { rect.size.width = max(0, docX(r, endOffset) - docX(r, offset)) }
         }
@@ -474,7 +474,7 @@ extension EditorView: @MainActor NSTextInputClient {
     func byteOffset(at p: NSPoint) -> Int? {
         guard !rows.isEmpty else { return nil }
         let r = rows.last { $0.y <= p.y } ?? rows[0]
-        return offset(inLineStartingAt: r.lineStart, atDocX: p.x - Self.textInset + scrollX)
+        return offset(inLineStartingAt: r.lineStart, atDocX: p.x - textInset + scrollX)
     }
 
     override func mouseDown(with event: NSEvent) {
@@ -539,7 +539,7 @@ extension EditorView: @MainActor NSTextInputClient {
         guard !rows.isEmpty else { return }
         func rowIndex(_ y: CGFloat) -> Int { min(rows.count - 1, max(0, rows.lastIndex { $0.y <= y } ?? 0)) }
         let r0 = rowIndex(a.y), r1 = rowIndex(b.y)
-        let xa = a.x - Self.textInset + scrollX, xb = b.x - Self.textInset + scrollX
+        let xa = a.x - textInset + scrollX, xb = b.x - textInset + scrollX
         var sels: [Selection] = []
         for k in min(r0, r1)...max(r0, r1) {
             let r = rows[k]

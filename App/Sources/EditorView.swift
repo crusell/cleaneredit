@@ -40,6 +40,7 @@ final class EditorView: NSView {
         let caret: CGColor
         let caretQuad: UInt32
         let minimapText: UInt32
+        let lineNumber: UInt32
         let minimapBox: UInt32
         let minimapMark: UInt32
         /// Text color per `HighlightKind` (raw value), and the minimap's (translucent) versions.
@@ -95,6 +96,7 @@ final class EditorView: NSView {
                          currentLine: packColor(1, 1, 1, 0.05), marked: packColor(0.86, 0.86, 0.86, 0.8),
                          match: packColor(0.85, 0.65, 0.15, 0.35), caret: CGColor(gray: 1, alpha: 1),
                          caretQuad: packColor(1, 1, 1), minimapText: minimapText,
+                         lineNumber: packColor(0.86, 0.86, 0.86, 0.38),
                          minimapBox: packColor(1, 1, 1, 0.08), minimapMark: packColor(0.95, 0.75, 0.2, 0.9),
                          syntax: syntax, minimapSyntax: minimapSyntax)
                  : Theme(background: MTLClearColor(red: 1, green: 1, blue: 1, alpha: 1),
@@ -102,6 +104,7 @@ final class EditorView: NSView {
                          currentLine: packColor(0, 0, 0, 0.04), marked: packColor(0.12, 0.12, 0.14, 0.8),
                          match: packColor(1.0, 0.85, 0.2, 0.45), caret: CGColor(gray: 0, alpha: 1),
                          caretQuad: packColor(0, 0, 0), minimapText: minimapText,
+                         lineNumber: packColor(0.12, 0.12, 0.14, 0.4),
                          minimapBox: packColor(0, 0, 0, 0.07), minimapMark: packColor(0.9, 0.6, 0.0, 0.9),
                          syntax: syntax, minimapSyntax: minimapSyntax)
         }
@@ -112,7 +115,10 @@ final class EditorView: NSView {
     /// so segments were 4 KB; Phase 3 measured 1 KB to bring keystroke p99 in a 500 MB line from ~9 ms to
     /// ~2.5 ms (caret x and reshaping are linear in the segment; see docs/phases/phase-3.md).
     static let segmentBytes = 1024
-    static let textInset: CGFloat = 8
+    /// Space between the left edge (or the line-number gutter) and the text.
+    static let textPadding: CGFloat = 8
+    /// Left edge of the text: the padding, plus the gutter when line numbers are shown.
+    var textInset: CGFloat { gutterWidth + Self.textPadding }
     /// Measurement only: render into an offscreen texture and drive scrolling with a timer, for runs where the
     /// window cannot be composited (locked screen). Normal use always presents to the layer.
     static var renderOffscreen = false
@@ -169,6 +175,27 @@ final class EditorView: NSView {
         }
     }
     let minimap = Minimap()
+    /// Line numbers in a gutter on the left (a setting, default off).
+    var showLineNumbers = false {
+        didSet {
+            guard showLineNumbers != oldValue else { return }
+            updateGutter()
+            rows = []
+            needsDisplay = true
+        }
+    }
+    /// Width of the line-number gutter; zero when line numbers are off.
+    private(set) var gutterWidth: CGFloat = 0
+
+    /// Sizes the gutter for the document's line count (at least three digits; grows, never shrinks while the
+    /// document is shown, so the text does not jump while typing). Unknown until the line index is ready.
+    func updateGutter(reset: Bool = false) {
+        guard showLineNumbers else { gutterWidth = 0; return }
+        let lines = tree.newlinesKnown ? tree.newlineCount + 1 : 1
+        let digits = max(3, String(lines).count)
+        let width = (CGFloat(digits) + 1) * style.advance + Self.textPadding
+        if reset || width > gutterWidth { gutterWidth = width }
+    }
     /// Text or selection changed (status bar, tab dirty dot, window title).
     var onStateChange: (() -> Void)?
     /// The scroll position changed (hot exit records it, PLAN 5).
@@ -249,6 +276,7 @@ final class EditorView: NSView {
         yOffset = state.yOffset
         scrollX = state.scrollX
         resnapAnchor()
+        updateGutter(reset: true)
         rows = []
         needsDisplay = true
         inputContext?.invalidateCharacterCoordinates()
@@ -275,7 +303,7 @@ final class EditorView: NSView {
     private static var scrollerWidth: CGFloat { NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy) }
     /// Right edge of the text area (left of the minimap and scroller).
     var textRight: CGFloat { bounds.width - Self.scrollerWidth - minimapWidth }
-    var textWidth: CGFloat { textRight - Self.textInset }
+    var textWidth: CGFloat { textRight - textInset }
     /// Minimap strip width; zero when off or when the view is too narrow for it.
     var minimapWidth: CGFloat { showMinimap && bounds.width > 400 ? Minimap.width : 0 }
     /// Minimap rectangle in view coordinates.
@@ -297,6 +325,7 @@ final class EditorView: NSView {
         let s = LineShaper.shared(scale: shaperScale)
         guard s !== shaper else { return }
         shaper = s
+        updateGutter(reset: true)
         rows = []
         cachedInputWindow = nil
         resnapAnchor()
@@ -434,6 +463,7 @@ final class EditorView: NSView {
 
     func buildQuads(theme: Theme) -> [Quad] {
         let atlas = renderer.atlas
+        updateGutter()
         for _ in 0..<2 {
             let generation = atlas.generation
             shaper.beginFrame()
@@ -449,19 +479,21 @@ final class EditorView: NSView {
         let s = Float(scale)
         let sc = scale
         let rowH = style.rowHeight
-        let left = Self.textInset - scrollX
+        let left = textInset - scrollX
         var quads: [Quad] = []
         quads.reserveCapacity(rows.count * 80)
 
         // Selections and current-line highlights of every cursor on screen (sorted, so a binary search finds them).
         let sels = buffer.selections
         var litRow = -1
+        var litRows: [Int] = []
         let onScreen = sels.indices(touching: visibleByteRange)
         for i in onScreen {
             let sel = sels.all[i]
             if sel.isEmpty {
                 if let k = rowIndex(containing: sel.head), k != litRow {
                     litRow = k
+                    litRows.append(k)
                     quads.append(.solid(0, Float(rows[k].y * sc), Float(textRight * sc), Float(rowH * sc), theme.currentLine))
                 }
             } else {
@@ -475,8 +507,8 @@ final class EditorView: NSView {
             for i in onScreen where i != sels.primary {
                 let h = sels.all[i].head
                 guard let k = rowIndex(containing: h) else { continue }
-                let x = Self.textInset + docX(rows[k], h) - scrollX
-                guard x >= Self.textInset - 1, x <= textRight else { continue }
+                let x = textInset + docX(rows[k], h) - scrollX
+                guard x >= textInset - 1, x <= textRight else { continue }
                 quads.append(.solid(Float((x * sc).rounded()), Float(rows[k].y * sc), 2, Float(rowH * sc), theme.caretQuad))
             }
         }
@@ -517,6 +549,7 @@ final class EditorView: NSView {
                 }
             }
         }
+        if gutterWidth > 0 { appendLineNumbers(theme: theme, litRows: litRows, into: &quads) }
         if minimapWidth > 0 {
             // Text quads may run under the minimap: cover the strip, then draw it.
             let r = minimapRect
@@ -524,6 +557,37 @@ final class EditorView: NSView {
             minimap.appendQuads(self, theme: theme, into: &quads)
         }
         return quads
+    }
+
+    /// The line-number gutter: covers text scrolled under it, then draws each row's number right-aligned; the
+    /// current line's number in the text color. Nothing until the line index is ready.
+    private func appendLineNumbers(theme: Theme, litRows: [Int], into quads: inout [Quad]) {
+        let sc = scale, s = Float(sc)
+        quads.append(.solid(0, 0, Float(gutterWidth * sc), Float(bounds.height * sc), theme.backgroundPacked))
+        for k in litRows {
+            quads.append(.solid(0, Float(rows[k].y * sc), Float(gutterWidth * sc), Float(style.rowHeight * sc), theme.currentLine))
+        }
+        guard tree.newlinesKnown, let first = rows.first else { return }
+        let atlas = renderer.atlas
+        let fonts = shaper.fonts, colorFonts = shaper.fontIsColor
+        let right = gutterWidth - style.advance
+        var n = tree.newlines(before: first.lineStart) + 1
+        for (k, r) in rows.enumerated() {
+            defer { n += 1 }
+            let shaped = shaper.shape(Array(String(n).utf8))
+            let color = litRows.contains(k) ? theme.text : theme.lineNumber
+            let baseline = Float(((r.y + style.baseline) * sc).rounded())
+            let x0 = Float(right - shaped.width) * s
+            for g in shaped.glyphs {
+                let px = x0 + g.x * s
+                let ix = px.rounded(.down)
+                let phase = UInt8(min(GlyphAtlas.phases - 1, Int((px - ix) * Float(GlyphAtlas.phases))))
+                let e = atlas.entry(.init(font: g.font, glyph: g.glyph, phase: phase, scale: s), font: fonts[Int(g.font)],
+                                    isColorFont: colorFonts[Int(g.font)], scale: sc)
+                if e.isEmpty { continue }
+                quads.append(Quad(rect: SIMD4(ix + e.left, baseline - e.top, e.width, e.height), uv: e.uv, color: color, kind: 1))
+            }
+        }
     }
 
     /// The highlight reader for this frame: the document's highlighter brought up to the current text.
@@ -546,7 +610,7 @@ final class EditorView: NSView {
             if range.upperBound > r.lineEnd && r.next != nil && !underline { x1 += style.advance }  // newline selected
             x0 = max(x0, scrollX - 2); x1 = min(x1, scrollX + textWidth + style.advance)
             guard x1 > x0 else { continue }
-            let vx = (Self.textInset + x0 - scrollX) * sc
+            let vx = (textInset + x0 - scrollX) * sc
             if underline {
                 quads.append(.solid(Float(vx), Float(((r.y + style.baseline + 2) * sc).rounded()), Float((x1 - x0) * sc),
                                     Float(max(1, sc.rounded())), color))
@@ -586,8 +650,8 @@ final class EditorView: NSView {
             caretLayer.isHidden = true
             return
         }
-        let x = Self.textInset + docX(r, sel.head) - scrollX
-        caretLayer.isHidden = x < Self.textInset - 1 || x > textRight
+        let x = textInset + docX(r, sel.head) - scrollX
+        caretLayer.isHidden = x < textInset - 1 || x > textRight
         caretLayer.backgroundColor = theme.caret
         // Two device pixels wide, pixel aligned.
         caretLayer.frame = CGRect(x: (x * scale).rounded() / scale, y: r.y, width: 2 / scale, height: style.rowHeight)
@@ -782,6 +846,10 @@ final class EditorView: NSView {
         // Byte fraction; switches to line fraction once the line index exists (Phase 3 refinement).
         scroller.knobProportion = CGFloat(min(1, max(0.02, Double(visibleEnd - anchor) / Double(total))))
         scroller.doubleValue = Double(anchor) / Double(total)
+        // Hidden while the whole document fits: scrolled to the top and its last line on screen. Its strip stays
+        // reserved, so the text does not move when it appears.
+        let fits = anchor == 0 && yOffset == 0 && rows.last.map { $0.next == nil && $0.y + style.rowHeight <= bounds.height } ?? true
+        if scroller.isHidden != fits { scroller.isHidden = fits }
     }
 
     @objc private func scrollerMoved(_ s: NSScroller) {
