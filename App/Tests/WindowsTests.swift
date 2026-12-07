@@ -92,6 +92,30 @@ final class WindowsTests: XCTestCase {
         XCTAssertEqual(m.documents.filter { $0.url?.lastPathComponent == "one.txt" }.count, 1)
     }
 
+    func testFilesDroppedOnAWindowOpenThere() throws {
+        let m = manager()
+        let w1 = try window(m), w2 = try window(m)
+        w2.open([try file("a/other.txt", "other\n")])
+        XCTAssertTrue(m.current === w2)
+        let urls = [try file("a/one.txt", "one\n"), try file("a/two.txt", "two\n")]
+        let content = try XCTUnwrap(w1.window?.contentView)
+        XCTAssertTrue(content.registeredDraggedTypes.contains(.fileURL))
+
+        let drop = FakeDrop()
+        defer { drop.draggingPasteboard.releaseGlobally() }
+        drop.draggingPasteboard.writeObjects(["text" as NSString])
+        XCTAssertEqual(content.draggingEntered(drop), [], "only files")
+        drop.draggingPasteboard.clearContents()
+        drop.draggingPasteboard.writeObjects(urls as [NSURL])
+        XCTAssertEqual(content.draggingEntered(drop), .copy)
+        XCTAssertTrue(content.performDragOperation(drop))
+        XCTAssertTrue(wait { w1.tabs.count == 2 })
+        XCTAssertEqual(w1.tabs.map(\.title), ["one.txt", "two.txt"])
+        XCTAssertEqual(text(w1.activeDocument), "two\n")
+        XCTAssertEqual(w2.tabs.count, 1, "the window dropped on, not the current one")
+        XCTAssertTrue(m.current === w1)
+    }
+
     // MARK: Moving tabs
 
     func testMovingADirtyTabKeepsContentUndoSelectionAndScroll() throws {
@@ -340,4 +364,25 @@ final class WindowsTests: XCTestCase {
         view.isHiddenFromScreen = false
         XCTAssertEqual(layer.drawableSize, size)
     }
+}
+
+/// A drag with its own pasteboard, for calling a drop target directly.
+private final class FakeDrop: NSObject, NSDraggingInfo {
+    let draggingPasteboard = NSPasteboard.withUniqueName()
+    var draggingDestinationWindow: NSWindow? { nil }
+    var draggingSourceOperationMask: NSDragOperation { .every }
+    var draggingLocation: NSPoint { .zero }
+    var draggedImageLocation: NSPoint { .zero }
+    var draggedImage: NSImage? { nil }
+    var draggingSource: Any? { nil }
+    var draggingSequenceNumber: Int { 0 }
+    var draggingFormation: NSDraggingFormation = .default
+    var animatesToDestination = false
+    var numberOfValidItemsForDrop = 0
+    var springLoadingHighlight: NSSpringLoadingHighlight { .none }
+    func slideDraggedImage(to screenPoint: NSPoint) {}
+    func enumerateDraggingItems(options: NSDraggingItemEnumerationOptions, for view: NSView?, classes: [AnyClass],
+                                searchOptions: [NSPasteboard.ReadingOptionKey: Any],
+                                using block: (NSDraggingItem, Int, UnsafeMutablePointer<ObjCBool>) -> Void) {}
+    func resetSpringLoading() {}
 }

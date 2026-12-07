@@ -205,6 +205,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         window.contentView = content
         super.init(window: window)
         content.controller = self
+        content.registerForDraggedTypes([.fileURL])
         for v in [divider, tabBar, editorView, statusBar] as [NSView] { content.addSubview(v) }
         divider.isHidden = true
         window.initialFirstResponder = editorView
@@ -283,8 +284,30 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         return bar
     }
 
+    /// Also the drop target for files and folders from Finder, anywhere in the window: they open in this window.
     private final class ContentView: NSView {
         weak var controller: MainWindowController?
+
+        override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+            controller?.manager != nil && !urls(sender).isEmpty ? .copy : []
+        }
+
+        override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+            let urls = urls(sender)
+            guard !urls.isEmpty else { return false }
+            // After the drag ends: opening a folder may ask, and a modal alert would block Finder's drag.
+            DispatchQueue.main.async { [weak controller] in
+                guard let controller else { return }
+                NSApp.activate()
+                controller.manager?.open(urls, in: controller)
+            }
+            return true
+        }
+
+        private func urls(_ info: NSDraggingInfo) -> [URL] {
+            info.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
+        }
+
         override func layout() {
             super.layout()
             controller?.layoutContent(bounds)

@@ -118,14 +118,16 @@ final class WindowManager {
     /// another folder), each further one to a new window (one folder per window). Files go to the window that
     /// got the first folder, else the current one. `inNewWindow` (Open in New Window, Option held) starts with a new
     /// window instead. A file or folder already open in some window is focused there, never opened twice.
-    func open(_ urls: [URL], inNewWindow: Bool = false) {
+    /// `window` (a drop on it) takes the place of the current window.
+    func open(_ urls: [URL], inNewWindow: Bool = false, in window: MainWindowController? = nil) {
         guard !urls.isEmpty else { return }
         let folders = urls.filter(\.isDirectory)
         let files = urls.filter { !$0.isDirectory }
+        let current = window ?? self.current
         var target = inNewWindow ? nil : current
         var filesTarget: MainWindowController?
         for f in folders {
-            if let w = window(withFolder: f) {
+            if let w = self.window(withFolder: f) {
                 NSDocumentController.shared.noteNewRecentDocumentURL(f)
                 focus(w)
                 if filesTarget == nil { filesTarget = w }

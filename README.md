@@ -22,8 +22,8 @@ responsive with huge files, and use little memory.
 - **Markdown:** editing aids and a live preview. The preview never loads remote content.
 - **Quick Look:** press Space on a Markdown file in Finder to see it rendered.
 - **Multiple windows.** Tabs can be dragged between windows.
-- **Open from Finder:** Services › Open in CleanerEdit on any selected files or folders. Give it a shortcut in
-  System Settings › Keyboard › Keyboard Shortcuts › Services.
+- **Open from Finder:** drag files onto a window to open them as tabs there, or use Services › Open in CleanerEdit
+  on any selected files or folders. Give it a shortcut in System Settings › Keyboard › Keyboard Shortcuts › Services.
 - **Line numbers** (optional), and a Markdown preview that keeps single line breaks.
 - **Word wrap:** View › Word Wrap per document, on by default for Markdown.
 - **Fonts:** pick any monospaced font and size in Settings › Editor. SF Mono is the default.

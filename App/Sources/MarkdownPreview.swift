@@ -265,6 +265,7 @@ final class MarkdownPreview: NSView, WKNavigationDelegate {
         if Self.protection.contains(.contentRules), let list = Self.ruleList { content.add(list) }
         let web = WKWebView(frame: bounds, configuration: config)
         web.navigationDelegate = self
+        web.unregisterDraggedTypes()        // files dropped on the preview go to the window, which opens them
         web.allowsBackForwardNavigationGestures = false
         web.allowsMagnification = true
         web.setAccessibilityLabel("Markdown Preview")
