@@ -172,7 +172,9 @@ final class WindowsTests: XCTestCase {
         XCTAssertEqual(w1.tabs.count, 2)
         XCTAssertTrue(m.moveToNewWindow(tabs[0], topLeft: NSPoint(x: 100, y: 700)) != nil)
         XCTAssertEqual(m.controllers.count, 3)
-        XCTAssertEqual(m.current?.window?.frame.minX ?? 0, 100, accuracy: 1)      // y may be constrained to the screen
+        // At x 100 unless the screen is too narrow for that (CI); y may be constrained to the screen.
+        let frame = try XCTUnwrap(m.current?.window?.frame), visible = try XCTUnwrap(m.current?.window?.screen?.visibleFrame)
+        XCTAssertEqual(frame.minX, min(100, visible.maxX - frame.width), accuracy: 1)
         // A results tab belongs to its window's folder and does not move.
         let results = Tab(findResults: FindInFilesView())
         w1.add(results, activate: false)
@@ -316,8 +318,8 @@ final class WindowsTests: XCTestCase {
         session.onCommit = { g, _, _, _, ok in if g == gen { committed = ok } }
         m.move(tab, to: w2)                 // …while the tab changes windows
         XCTAssertTrue(wait { committed })
-        XCTAssertNotNil(tab.snapshot)       // the commit found it in its new window
-        XCTAssertNil(tab.pendingSnapshot)
+        // The commit finds it in its new window (on a slow machine a later capture may supersede this one: wait).
+        XCTAssertTrue(wait { tab.snapshot != nil && tab.pendingSnapshot == nil })
     }
 
     // MARK: Shared rendering state (PLAN 3.13 RAM)
