@@ -155,7 +155,7 @@ final class MultiCursorViewTests: XCTestCase {
         XCTAssertEqual(v.minimap.box(v).y, box.y, accuracy: 0.01, "grabbing the box does not move it")
         for dy in stride(from: CGFloat(10), through: 60, by: 10) {
             v.mouseDragged(with: drag(.leftMouseDragged, grabY + dy))
-            XCTAssertEqual(v.minimap.box(v).y, box.y + dy, accuracy: 1)
+            XCTAssertEqual(v.minimap.box(v).y, box.y + dy, accuracy: Minimap.linePixels / v.scale)  // one strip line (2 pt on a 1x screen)
         }
         XCTAssertGreaterThan(v.tree.newlines(before: v.anchor), top)
         // Past the bottom: the end of the document.
