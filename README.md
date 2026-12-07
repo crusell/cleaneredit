@@ -2,9 +2,8 @@
 
 # CleanerEdit
 
-A lean, fast plain-text and Markdown editor for macOS 26+, written in Swift. It takes Sublime Text's core strengths
-and leaves out the rest. The design is in [PLAN.md](PLAN.md). What each phase built, and how it measured, is in
-[docs/phases/](docs/phases/).
+A lean, fast plain-text and Markdown editor for macOS 26+, written in Swift. It aims to start instantly, stay
+responsive with huge files, and use little memory.
 
 ## What it does
 
@@ -22,6 +21,7 @@ and leaves out the rest. The design is in [PLAN.md](PLAN.md). What each phase bu
 - **Syntax highlighting** with tree-sitter for 22 languages.
 - **Markdown:** editing aids and a live preview. The preview never loads remote content.
 - **Multiple windows.** Tabs can be dragged between windows.
+- **Fonts:** pick any monospaced font and size in Settings › Editor. SF Mono is the default.
 - **Accessibility:** VoiceOver text area over a sliding window around the caret, and accessible tabs.
 - **Sandboxed** (App Sandbox, hardened runtime). Updates come through Sparkle 2 (EdDSA-signed appcast, opt-in
   automatic checks).
@@ -33,16 +33,13 @@ Not included: plugins, git integration, LSP, or anything else that would cost st
 [Download the latest CleanerEdit](https://github.com/crusell/cleaneredit/releases/latest/download/CleanerEdit.dmg)
 (signed and notarized, macOS 26 or later). The app updates itself through Sparkle.
 
-## Status
+## Development
 
-Phases 0 to 9 of PLAN.md are implemented, and 0.1.0 is the first release. Performance work continues: the latest
-gate results are in [docs/perf-results.md](docs/perf-results.md). Release steps are in
-[docs/RELEASE.md](docs/RELEASE.md).
+The design and performance budgets are in [PLAN.md](PLAN.md). Notes on each part of the build are in
+[docs/phases/](docs/phases/), the latest performance gate results in [docs/perf-results.md](docs/perf-results.md),
+and release steps in [docs/RELEASE.md](docs/RELEASE.md).
 
-License: MIT ([LICENSE](LICENSE)). Third-party licenses are listed in the app under Settings › Acknowledgements and
-in `App/Resources/Acknowledgements.txt`.
-
-## Building
+### Building
 
 Requirements:
 
@@ -60,6 +57,8 @@ Requirements:
 | `scripts/hotexit-harness.sh [runs]` | `kill -9` crash test for hot exit |
 | `scripts/release/dry-run.sh` | Release pipeline without credentials: DMG, a throwaway-key appcast, signature check |
 
+### Dependencies
+
 Dependencies come only through SwiftPM from upstream:
 
 - tree-sitter;
@@ -68,7 +67,7 @@ Dependencies come only through SwiftPM from upstream:
 
 PCRE2 and the tree-sitter grammars are vendored under `Vendor/`, with their licenses.
 
-## Layout
+### Layout
 
 - `App/`: the AppKit app.
   - `Sources/`: windows, editor view, Metal renderer, text input, sidebar, preview, settings, benchmarks.
@@ -85,3 +84,8 @@ PCRE2 and the tree-sitter grammars are vendored under `Vendor/`, with their lice
 - `Vendor/`: PCRE2 and the tree-sitter grammars, pinned.
 - `scripts/`: build, test, fixture, measurement and release scripts.
 - `docs/`: phase notes, performance results, release steps.
+
+## License
+
+MIT ([LICENSE](LICENSE)). Third-party licenses are listed in the app under Settings › Acknowledgements and in
+`App/Resources/Acknowledgements.txt`.

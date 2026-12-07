@@ -2,7 +2,7 @@
 
 A super lean, very fast plain-text and Markdown editor for macOS. Sublime Text's core strengths, nothing else.
 
-Status: design only, no code yet. All numbers are targets or estimates from general knowledge, not measurements. Phase 0 exists to measure the risky ones.
+This is the original design. All phases are implemented; measured results are in [docs/perf-results.md](docs/perf-results.md) and [docs/phases/](docs/phases/).
 
 Decided: native Swift, macOS 26+, App Sandbox from day one. No Tauri, no Windows, no Rust core. Distributed directly (Developer ID, notarized, Sparkle updates) for now; the sandbox keeps a later Mac App Store build possible. Open source.
 
