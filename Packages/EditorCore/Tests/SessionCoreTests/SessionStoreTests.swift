@@ -36,6 +36,21 @@ private func record(_ store: SessionStore, id: String, rev: UInt64, _ s: String,
         #expect(reopened.orphans().isEmpty)
     }
 
+    /// Launch reads the manifests early on a background thread; the load then uses them, and tidies as usual.
+    @Test func loadUsesPrefetchedManifests() throws {
+        let dir = tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = try SessionStore(directory: dir)
+        try store.commit(SessionManifest(generation: 1, tabs: [try record(store, id: "a", rev: 1, "one")]))
+        let g2 = SessionManifest(generation: 2, tabs: [try record(store, id: "a", rev: 2, "two")])
+        try store.commit(g2)
+        SessionStore.prefetch(directory: dir)
+        let loaded = try #require(try SessionStore(directory: dir).load())
+        #expect(loaded.manifest == g2)
+        #expect(!loaded.fromBackup)
+        #expect(!FileManager.default.fileExists(atPath: store.snapshotPath("a.1.txt")))   // superseded, from the backup
+    }
+
     @Test func emptyDirectoryHasNoSession() throws {
         let dir = tempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
