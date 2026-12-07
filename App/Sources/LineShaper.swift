@@ -88,7 +88,7 @@ final class LineShaper {
     static let maxBytes = 192 << 10
 
     private(set) var style: TextStyle
-    private var cache: [[UInt8]: ShapedLine] = [:]
+    private var cache: [ShapeKey: ShapedLine] = [:]
     private var cachedBytes = 0
     private var clock = 0
     // Shared by all shapers: glyph font indices key the shared glyph atlas, so an index must mean the same
@@ -98,7 +98,8 @@ final class LineShaper {
     private static var fontIndex: [String: UInt16] = [:]
     var fonts: [CTFont] { Self.sharedFonts }
     var fontIsColor: [Bool] { Self.sharedFontIsColor }
-    private var attributes: [NSAttributedString.Key: Any]
+    /// Built once: bridging a Swift dictionary on every shaped line showed up in scroll profiles.
+    private let attributes: CFDictionary
     var shapedThisFrame = 0
 
     private static var byScale: [CGFloat: LineShaper] = [:]
@@ -123,9 +124,10 @@ final class LineShaper {
         let para = NSMutableParagraphStyle()
         para.defaultTabInterval = style.tabWidth
         para.tabStops = []
-        attributes = [.font: style.font, .paragraphStyle: para,
-                      // Ligatures off: code reads better and caret stops stay per character.
-                      .ligature: 0]
+        let attrs: [NSAttributedString.Key: Any] = [.font: style.font, .paragraphStyle: para,
+                                                    // Ligatures off: code reads better and caret stops stay per character.
+                                                    .ligature: 0]
+        attributes = attrs as CFDictionary
     }
 
     func beginFrame() { clock += 1; shapedThisFrame = 0 }
@@ -136,13 +138,16 @@ final class LineShaper {
     }
 
     func shape(_ bytes: [UInt8]) -> ShapedLine {
-        if let hit = cache[bytes] {
+        let key = ShapeKey(bytes)
+        if let hit = cache[key] {
             hit.lastUsed = clock
             return hit
         }
         shapedThisFrame += 1
         let window = TextWindow(bytes: bytes, at: 0)
-        let attr = NSAttributedString(string: window.string, attributes: attributes)
+        // Straight from the UTF-16 units: a Swift String from them takes a slow generic decoding path.
+        let string = window.utf16.withUnsafeBufferPointer { CFStringCreateWithCharacters(nil, $0.baseAddress, $0.count) }!
+        let attr = CFAttributedStringCreate(nil, string, attributes)!
         let line = CTLineCreateWithAttributedString(attr)
         var glyphs: [ShapedLine.Glyph] = []
         glyphs.reserveCapacity(window.length)
@@ -166,7 +171,7 @@ final class LineShaper {
         let width = CTLineGetTypographicBounds(line, nil, nil, nil)
         let shaped = ShapedLine(line: line, glyphs: glyphs, width: width, window: window)
         shaped.lastUsed = clock
-        cache[bytes] = shaped
+        cache[key] = shaped
         cachedBytes += bytes.count
         if cache.count > Self.maxEntries || cachedBytes > Self.maxBytes { evict() }
         return shaped
@@ -189,7 +194,45 @@ final class LineShaper {
             if cache.count <= Self.maxEntries * 3 / 4 && cachedBytes <= Self.maxBytes * 3 / 4 { break }
             if value.lastUsed == clock { break }
             cache[key] = nil
-            cachedBytes -= key.count
+            cachedBytes -= key.bytes.count
         }
+    }
+}
+
+/// Shaping cache key: the segment bytes with a hash computed once, 8 bytes at a time. Swift's `Hasher` over a
+/// 1 KB array combines it byte by byte, which cost more per frame than drawing the text.
+struct ShapeKey: Hashable {
+    let bytes: [UInt8]
+    let hash: UInt64
+
+    init(_ bytes: [UInt8]) {
+        self.bytes = bytes
+        hash = Self.hash(bytes)
+    }
+
+    static func hash(_ bytes: [UInt8]) -> UInt64 {
+        bytes.withUnsafeBytes { b in
+            let m: UInt64 = 0x9E37_79B9_7F4A_7C15
+            var h = UInt64(b.count) &* m
+            var i = 0
+            while i + 8 <= b.count {
+                h = (h ^ b.loadUnaligned(fromByteOffset: i, as: UInt64.self)) &* m
+                h ^= h >> 29
+                i += 8
+            }
+            var tail: UInt64 = 0
+            var shift: UInt64 = 0
+            while i < b.count { tail |= UInt64(b[i]) << shift; shift += 8; i += 1 }
+            h = (h ^ tail) &* m
+            return h ^ (h >> 32)
+        }
+    }
+
+    func hash(into hasher: inout Hasher) { hasher.combine(hash) }
+
+    static func == (a: ShapeKey, b: ShapeKey) -> Bool {
+        guard a.hash == b.hash, a.bytes.count == b.bytes.count else { return false }
+        if a.bytes.isEmpty { return true }
+        return a.bytes.withUnsafeBytes { x in b.bytes.withUnsafeBytes { y in memcmp(x.baseAddress, y.baseAddress, x.count) == 0 } }
     }
 }
