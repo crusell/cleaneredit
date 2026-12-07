@@ -1065,6 +1065,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         Preferences.showMinimap = !editorView.showMinimap
     }
 
+    /// View › Word Wrap: for the document shown (Markdown wraps by default).
+    @objc func toggleWordWrap(_ sender: Any?) {
+        guard let doc = activeDocument else { return }
+        doc.softWrapOverride = !doc.softWrap
+        editorView.updateWrapping()
+    }
+
     /// View › Show Line Numbers: the setting, so every window follows.
     @objc func toggleLineNumbers(_ sender: Any?) {
         Preferences.showLineNumbers = !editorView.showLineNumbers
@@ -1120,6 +1127,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         case #selector(toggleLineNumbers(_:)):
             item.state = editorView.showLineNumbers ? .on : .off
             return true
+        case #selector(toggleWordWrap(_:)):
+            item.state = activeDocument?.softWrap == true ? .on : .off
+            return activeDocument != nil
         case #selector(toggleMarkdownPreview(_:)):
             item.title = preview == nil ? "Show Markdown Preview" : "Hide Markdown Preview"
             return preview != nil || activeDocument?.syntax == .markdown

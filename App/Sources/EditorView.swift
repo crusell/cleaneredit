@@ -23,6 +23,10 @@ final class EditorView: NSView {
         let next: Int?
         let y: CGFloat
         let segments: [Segment]
+        /// False for a row that starts at a wrap point inside its line.
+        var startsLine = true
+        /// False for a row that ends at a wrap point (its line continues on the next row).
+        var endsLine = true
 
         /// True if the caret at `offset` sits on this row (a line's newline position belongs to it).
         func contains(_ offset: Int) -> Bool {
@@ -175,6 +179,24 @@ final class EditorView: NSView {
         }
     }
     let minimap = Minimap()
+    /// Soft wrap is on for the document shown (`Document.softWrap`); refreshed each frame and on changes.
+    var wrapping = false
+    var wrapCache: [Int: [Int]] = [:]
+    var wrapCacheTree: PieceTree?
+    var wrapCacheWidth: CGFloat = 0
+
+    /// Picks up the document's wrap setting; on a change the view re-anchors on a row start.
+    func updateWrapping() {
+        let w = document.softWrap
+        guard w != wrapping else { return }
+        wrapping = w
+        wrapCache.removeAll()
+        if w { scrollX = 0 }
+        resnapAnchor()
+        rows = []
+        needsDisplay = true
+    }
+
     /// Line numbers in a gutter on the left (a setting, default off).
     var showLineNumbers = false {
         didSet {
@@ -275,6 +297,9 @@ final class EditorView: NSView {
         anchor = min(state.anchor, tree.byteCount)
         yOffset = state.yOffset
         scrollX = state.scrollX
+        wrapping = doc.softWrap
+        wrapCache.removeAll()
+        if wrapping { scrollX = 0 }
         resnapAnchor()
         updateGutter(reset: true)
         rows = []
@@ -414,15 +439,25 @@ final class EditorView: NSView {
         }
     }
 
-    private func layoutRows() -> [Row] {
+    func layoutRows() -> [Row] {
         var out: [Row] = []
         var pos = anchor
         var y = -yOffset
         let x0 = scrollX - style.advance * 8, x1 = scrollX + textWidth + style.advance * 8
         while y < bounds.height {
-            let (end, next) = lineBounds(pos)
-            out.append(Row(lineStart: pos, lineEnd: end, next: next, y: y,
-                           segments: segments(lineStart: pos, lineEnd: end, x0: max(0, x0), x1: x1)))
+            let (end, next) = rowExtent(pos)
+            var row: Row
+            if wrapping, end - pos <= Self.wrapLineLimit, next == end {
+                // A wrapped row (not its line's last): shaped as one piece, it fits the width.
+                row = Row(lineStart: pos, lineEnd: end, next: next, y: y,
+                          segments: [Segment(range: pos..<end, x: 0, shaped: shaper.shape(tree.copyBytes(pos..<end)))])
+                row.endsLine = false
+            } else {
+                row = Row(lineStart: pos, lineEnd: end, next: next, y: y,
+                          segments: segments(lineStart: pos, lineEnd: end, x0: max(0, x0), x1: x1))
+            }
+            if wrapping { row.startsLine = isLineStart(pos) }
+            out.append(row)
             guard let next else { break }
             pos = next
             y += style.rowHeight
@@ -464,6 +499,8 @@ final class EditorView: NSView {
     func buildQuads(theme: Theme) -> [Quad] {
         let atlas = renderer.atlas
         updateGutter()
+        updateWrapping()
+        if wrapping { resnapAnchor() }      // the width may have changed: stay on a row start
         for _ in 0..<2 {
             let generation = atlas.generation
             shaper.beginFrame()
@@ -573,7 +610,8 @@ final class EditorView: NSView {
         let right = gutterWidth - style.advance
         var n = tree.newlines(before: first.lineStart) + 1
         for (k, r) in rows.enumerated() {
-            defer { n += 1 }
+            defer { if r.endsLine { n += 1 } }
+            guard r.startsLine else { continue }   // a wrapped line is numbered on its first row
             let shaped = shaper.shape(Array(String(n).utf8))
             let color = litRows.contains(k) ? theme.text : theme.lineNumber
             let baseline = Float(((r.y + style.baseline) * sc).rounded())
@@ -607,7 +645,7 @@ final class EditorView: NSView {
             if range.lowerBound == lineLimit && r.next != nil { continue }
             let a = max(range.lowerBound, r.lineStart), b = min(range.upperBound, r.lineEnd)
             var x0 = docX(r, a), x1 = docX(r, max(a, b))
-            if range.upperBound > r.lineEnd && r.next != nil && !underline { x1 += style.advance }  // newline selected
+            if range.upperBound > r.lineEnd && r.next != nil && r.endsLine && !underline { x1 += style.advance }  // newline selected
             x0 = max(x0, scrollX - 2); x1 = min(x1, scrollX + textWidth + style.advance)
             guard x1 > x0 else { continue }
             let vx = (textInset + x0 - scrollX) * sc
@@ -800,17 +838,17 @@ final class EditorView: NSView {
         let rowH = style.rowHeight
         var y = yOffset + delta.height
         while y >= rowH {
-            guard let next = lineBounds(anchor).next else { y = min(y, rowH - 1); break }
+            guard let next = rowExtent(anchor).next else { y = min(y, rowH - 1); break }
             anchor = next
             y -= rowH
         }
         while y < 0 {
-            guard anchor > 0, let prev = tree.lineStart(containing: anchor - 1) else { y = 0; break }
+            guard let prev = rowStart(before: anchor) else { y = 0; break }
             anchor = prev
             y += rowH
         }
         yOffset = max(0, y)
-        let maxX = max(0, maxVisibleLineWidth() - textWidth / 2)
+        let maxX = wrapping ? 0 : max(0, maxVisibleLineWidth() - textWidth / 2)
         scrollX = min(max(0, scrollX + delta.width), maxX)
         onViewportChange?()
     }
@@ -834,7 +872,7 @@ final class EditorView: NSView {
     /// Top of the document at `offset`'s line (byte-fraction jumps and go-to-offset).
     func scrollTo(offset: Int) {
         let o = min(max(0, offset), tree.byteCount)
-        anchor = tree.lineStart(containing: o) ?? snap(o, lineStart: 0)
+        anchor = rowStart(containing: o) ?? snap(o, lineStart: 0)
         yOffset = 0
         needsDisplay = true
         onViewportChange?()
@@ -868,7 +906,7 @@ final class EditorView: NSView {
     /// can sit inside a line or past the end; move it back to the start of its line.
     func resnapAnchor() {
         let a = min(anchor, tree.byteCount)
-        anchor = tree.lineStart(containing: a) ?? a
+        anchor = rowStart(containing: a) ?? a
     }
 
     /// Scrolls so the caret is visible.
@@ -878,16 +916,16 @@ final class EditorView: NSView {
         let visibleRows = max(1, Int((bounds.height / rowH).rounded(.down)))
         var moved = true
         if head < anchor || (head == anchor && yOffset > 0) {
-            anchor = tree.lineStart(containing: head) ?? head
+            anchor = rowStart(containing: head) ?? head
             yOffset = 0
         } else {
             rows = layoutRows()
             moved = row(containing: head).map { $0.y + rowH > bounds.height } ?? true
             if moved {
                 // Put the caret line on the last fully visible row.
-                var start = tree.lineStart(containing: head) ?? head
+                var start = rowStart(containing: head) ?? head
                 for _ in 0..<(visibleRows - 1) {
-                    guard start > 0, let prev = tree.lineStart(containing: start - 1) else { break }
+                    guard let prev = rowStart(before: start) else { break }
                     start = prev
                 }
                 anchor = start
@@ -895,7 +933,7 @@ final class EditorView: NSView {
             }
         }
         if moved { rows = layoutRows() }
-        if let r = row(containing: head) {
+        if !wrapping, let r = row(containing: head) {
             let x = docX(r, head)
             if x < scrollX { scrollX = max(0, x - textWidth / 4) }
             else if x > scrollX + textWidth - style.advance * 2 { scrollX = x - textWidth * 3 / 4 }

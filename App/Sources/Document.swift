@@ -232,6 +232,13 @@ final class Document {
         didSet { onStateChange?() }
     }
 
+    /// View › Word Wrap for this document: nil follows the default, on for Markdown (PLAN 3.4).
+    var softWrapOverride: Bool? {
+        didSet { onStateChange?() }
+    }
+
+    var softWrap: Bool { softWrapOverride ?? (syntax == .markdown) }
+
     /// The highlighting language: chosen, else detected from the file name, then the first line (`#!`).
     var syntax: SyntaxLanguage? {
         if let o = syntaxOverride { return o }

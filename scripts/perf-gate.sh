@@ -21,6 +21,13 @@ step fixtures;         scripts/gen-fixtures.sh > /dev/null || exit 1
 step measure;          scripts/measure.sh "$D/measure.jsonl" --bench-idle 10 > /dev/null
 step folders;          scripts/measure-folder.sh "$D/folder.jsonl" > /dev/null
 step highlighting;     scripts/measure-highlight.sh "$D/highlight.jsonl" > /dev/null
+# Baseline for find in files: grep over the same files, and whether an on-access scanner slows every open.
+step "grep baseline"
+SCANNER=""; pgrep -q wdavdaemon && SCANNER="Microsoft Defender"
+T0=$(python3 -c 'import time; print(time.time())')
+grep -rF "cleaneredit-baseline-needle" Fixtures/folder-50k-1g > /dev/null
+GREP_MS=$(python3 -c "import time; print(round((time.time() - $T0) * 1000, 1))")
+echo "{\"event\": \"baseline\", \"grepMs\": $GREP_MS, \"scanner\": \"$SCANNER\"}" > "$D/baseline.jsonl"
 step markdown;         scripts/measure-markdown.sh "$D/markdown.jsonl" > /dev/null
 step windows;          scripts/measure-windows.sh "$D/windows.jsonl" 4 > /dev/null
 step restore;          scripts/measure-restore.sh "$D/restore.jsonl" 3 > /dev/null

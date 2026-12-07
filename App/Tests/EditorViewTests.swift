@@ -59,6 +59,70 @@ final class EditorViewTests: XCTestCase {
         XCTAssertFalse(scroller.isHidden)
     }
 
+    func makeWrapped(_ text: String, width: CGFloat = 300) throws -> EditorView {
+        let doc = Document()
+        doc.buffer.replace(0..<0, with: Array(text.utf8))
+        doc.buffer.setCaret(0)
+        doc.softWrapOverride = true
+        let view = try XCTUnwrap(EditorView(document: doc))
+        view.frame = NSRect(x: 0, y: 0, width: width, height: 400)
+        view.layoutSubtreeIfNeeded()
+        view.renderFrame()
+        return view
+    }
+
+    func testSoftWrapBreaksAfterSpaces() throws {
+        let line = (0..<60).map { "word\($0)" }.joined(separator: " ")
+        let v = try makeWrapped(line + "\nshort")
+        let wrapped = v.rows.prefix { !$0.endsLine }
+        XCTAssertGreaterThan(wrapped.count, 2)
+        XCTAssertTrue(v.rows[0].startsLine)
+        XCTAssertFalse(v.rows[1].startsLine)
+        for r in v.rows.dropFirst().prefix(wrapped.count) {
+            XCTAssertEqual(v.tree.byte(at: r.lineStart - 1), UInt8(ascii: " "))      // broken after a space
+        }
+        for r in wrapped {
+            let text = String(decoding: v.tree.copyBytes(r.lineStart..<r.lineEnd), as: UTF8.self)
+            XCTAssertLessThanOrEqual(CGFloat(text.trimmingCharacters(in: .whitespaces).count) * v.style.advance, v.wrapWidth + 0.5)
+        }
+        let last = v.rows[wrapped.count]
+        XCTAssertTrue(last.endsLine)
+        XCTAssertEqual(last.next, v.tree.byteCount - 5)
+        XCTAssertTrue(v.rows[wrapped.count + 1].startsLine)
+        XCTAssertEqual(v.scrollX, 0)
+    }
+
+    func testSoftWrapScrollsAndMovesByRows() throws {
+        let line = (0..<60).map { "word\($0)" }.joined(separator: " ")
+        let v = try makeWrapped(line + "\nshort")
+        let second = v.rows[1].lineStart
+        v.buffer.setCaret(2)
+        v.doCommand(by: #selector(NSResponder.moveDown(_:)))
+        XCTAssertEqual(v.buffer.selection.head, second + 2)          // same column, next row of the same line
+        v.doCommand(by: #selector(NSResponder.moveUp(_:)))
+        XCTAssertEqual(v.buffer.selection.head, 2)
+        v.scroll(by: CGSize(width: 0, height: v.style.rowHeight))
+        XCTAssertEqual(v.anchor, second)
+        v.scroll(by: CGSize(width: 0, height: -v.style.rowHeight))
+        XCTAssertEqual(v.anchor, 0)
+        // A click at the far right of a wrapped row stays on that row.
+        XCTAssertLessThan(try XCTUnwrap(v.byteOffset(at: NSPoint(x: v.textRight - 1, y: v.style.rowHeight / 2))), second)
+    }
+
+    func testSoftWrapNumbersLinesOnceAndTurnsOff() throws {
+        let line = (0..<60).map { "word\($0)" }.joined(separator: " ")
+        let v = try makeWrapped(line + "\nshort")
+        v.showLineNumbers = true
+        let theme = EditorView.Theme.current(dark: true)
+        _ = v.buildQuads(theme: theme)
+        XCTAssertGreaterThan(v.rows.count, 3)
+        v.document.softWrapOverride = false
+        v.updateWrapping()
+        v.renderFrame()
+        XCTAssertEqual(v.rows[0].next, v.tree.byteCount - 5)       // one row per line again
+        XCTAssertTrue(v.rows.allSatisfy(\.endsLine))
+    }
+
     func testLayoutRowsFollowLines() throws {
         let v = try makeView("one\r\ntwo\n\nthree")
         XCTAssertEqual(v.rows.map(\.lineStart), [0, 5, 9, 10])

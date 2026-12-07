@@ -47,6 +47,26 @@ class PerfGateTests(unittest.TestCase):
             self.assertEqual(len(g.rows), 22)    # the PLAN 7 table
             self.assertTrue(g.passed)
 
+    def test_find_in_files_slowed_by_a_scanner(self):
+        def run(app_ms, grep_ms, scanner):
+            with tempfile.TemporaryDirectory() as t:
+                d = pathlib.Path(t)
+                passing(d)
+                write(d, "folder.jsonl", [
+                    {"event": "folder", "folder": "folder-100k", "treeShownMs": 50, "indexMs": 600,
+                     "indexFootprintDeltaMB": 12},
+                    {"event": "folder", "folder": "folder-50k-1g", "findInFiles": {"ms": app_ms, "files": 50000}},
+                ])
+                write(d, "baseline.jsonl", [{"event": "baseline", "grepMs": grep_ms, "scanner": scanner}])
+                g, _ = perf_gate.evaluate(d)
+                return next(r for r in g.rows if r[0].startswith("Find in files")), g.passed
+        row, passed = run(25000, 34000, "Microsoft Defender")
+        self.assertEqual(row[3], perf_gate.SCANNER)
+        self.assertIn("grep -rF", row[4])
+        self.assertTrue(passed)
+        self.assertEqual(run(25000, 34000, "")[0][3], "**FAIL**")              # no scanner: a real miss
+        self.assertEqual(run(40000, 34000, "Microsoft Defender")[0][3], "**FAIL**")   # slower than grep
+
     def test_misses_and_missing_data_fail(self):
         with tempfile.TemporaryDirectory() as t:
             d = pathlib.Path(t)

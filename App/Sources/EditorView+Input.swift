@@ -432,13 +432,13 @@ extension EditorView: @MainActor NSTextInputClient {
             return selectionChanged()
         }
         let head = buffer.selection.head
-        var start = tree.lineStart(containing: head) ?? head
+        var start = rowStart(containing: head) ?? head
         let x = goalX ?? docXOfCaret(lineStart: start, offset: head)
         var target: Int?
         for _ in 0..<abs(lines) {
             // A line bound unknown before the line index is ready leaves the caret where it is.
             if lines > 0 {
-                guard let next = lineBounds(start).next else {
+                guard let next = rowExtent(start).next else {
                     if tree.nextNewline(from: start) == .unknown { return }
                     target = tree.byteCount
                     break
@@ -446,7 +446,7 @@ extension EditorView: @MainActor NSTextInputClient {
                 start = next
             } else {
                 guard start > 0 else { target = 0; break }
-                guard let prev = tree.lineStart(containing: start - 1) else { return }
+                guard let prev = rowStart(before: start) else { return }
                 start = prev
             }
         }
@@ -458,12 +458,19 @@ extension EditorView: @MainActor NSTextInputClient {
 
     private func docXOfCaret(lineStart: Int, offset: Int) -> CGFloat {
         let approx = CGFloat(offset - lineStart) * style.advance
-        let segs = segments(lineStart: lineStart, lineEnd: lineBounds(lineStart).end, x0: approx, x1: approx)
+        let segs = segments(lineStart: lineStart, lineEnd: rowExtent(lineStart).end, x0: approx, x1: approx)
         return docX(segs, lineStart: lineStart, offset)
     }
 
+    /// Offset at document x in the row starting at `lineStart` (a line start, or a wrap point with wrap on).
     func offset(inLineStartingAt lineStart: Int, atDocX x: CGFloat) -> Int {
-        let end = lineBounds(lineStart).end
+        let (end, next) = rowExtent(lineStart)
+        if next == end, end > lineStart, wrapping {
+            // A wrapped row: its end is the next row's start, so stop before its last character.
+            let s = Segment(range: lineStart..<end, x: 0, shaped: shaper.shape(tree.copyBytes(lineStart..<end)))
+            let o = s.range.lowerBound + s.shaped.byteOffset(atX: x)
+            return o < end ? o : UTF8Util.codePointStart(at: end - 1, lower: lineStart) { self.tree.byte(at: $0) }
+        }
         guard let s = segments(lineStart: lineStart, lineEnd: end, x0: x, x1: x).first else { return lineStart }
         return min(end, s.range.lowerBound + s.shaped.byteOffset(atX: x - s.x))
     }
