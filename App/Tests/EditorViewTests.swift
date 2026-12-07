@@ -212,6 +212,18 @@ final class RenderingTests: XCTestCase {
         XCTAssertEqual(kinds, [false, false, true])
     }
 
+    func testShapeKeyComparesBytes() {
+        let a = Array("0123456789abcdefXYZ".utf8)                  // not a multiple of 8: the tail counts
+        var b = a; b[b.count - 1] = UInt8(ascii: "Q")
+        var c = a; c[3] = UInt8(ascii: "!")
+        XCTAssertEqual(ShapeKey(a), ShapeKey(Array(a)))
+        XCTAssertNotEqual(ShapeKey(a), ShapeKey(b))
+        XCTAssertNotEqual(ShapeKey(a), ShapeKey(c))
+        XCTAssertNotEqual(ShapeKey(a).hash, ShapeKey(b).hash)
+        XCTAssertEqual(ShapeKey([]), ShapeKey([]))
+        XCTAssertNotEqual(ShapeKey([0]), ShapeKey([]))
+    }
+
     func testShapingCacheReusesLines() {
         let shaper = LineShaper(style: TextStyle(scale: 2))
         shaper.beginFrame()
