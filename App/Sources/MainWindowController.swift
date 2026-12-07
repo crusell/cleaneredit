@@ -242,7 +242,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         editorView.onHighlightTooExpensive = { [weak self] in
             guard let self else { return }
             self.editorView.findHighlight = nil
-            self.findBar.countLabel.stringValue = "Too expensive to highlight"
+            // The count's own verdict on the pattern says more; keep it if it came first.
+            if self.findBar.countLabel.stringValue != Self.tooExpensiveMessage {
+                self.findBar.countLabel.stringValue = "Too expensive to highlight"
+            }
         }
         editorView.showMinimap = Preferences.showMinimap
         NotificationCenter.default.addObserver(self, selector: #selector(preferencesChanged(_:)),
@@ -721,10 +724,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
                         : ReplacementTemplate(literal: findBar.replaceField.stringValue)
     }
 
+    static let tooExpensiveMessage = "Pattern too expensive"
+
     static func message(_ error: Error) -> String {
         switch error as? PCRE2Regex.Error {
         case .compile(let message, let offset)?: return "Invalid pattern at \(offset): \(message)"
-        case .tooExpensive?: return "Pattern too expensive"
+        case .tooExpensive?: return tooExpensiveMessage
         case .matchFailed(let code)?: return "Search failed (\(code))"
         case nil: return error.localizedDescription
         }
@@ -1026,6 +1031,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
 
     @objc func preferencesChanged(_ note: Notification) {
         editorView.showMinimap = Preferences.showMinimap
+        editorView.updateFont()
     }
 
     // MARK: Syntax (PLAN 3.7)
