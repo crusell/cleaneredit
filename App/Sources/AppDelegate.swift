@@ -19,6 +19,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     func applicationWillFinishLaunching(_ notification: Notification) {
         windows.onFirstFrame = { [weak self] t in self?.afterFirstFrame(t) }
+        // Services › Open in CleanerEdit (Info.plist NSServices); set now so a service call that launches the app
+        // finds its handler.
+        if LaunchMode.current == .normal { NSApp.servicesProvider = self }
         // The first NSDocumentController created becomes the shared one; ours routes Open Recent to tabs.
         _ = DocumentController()
         NSApp.mainMenu = MainMenu.build(target: self)
@@ -69,6 +72,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             open(urls)
             harness?.received(urls)
         }
+    }
+
+    /// Services › Open in CleanerEdit: the selected files and folders, opened as from Finder's Open With.
+    @objc func openFiles(_ pboard: NSPasteboard, userData: String?, error: AutoreleasingUnsafeMutablePointer<NSString?>) {
+        let urls = pboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
+        guard !urls.isEmpty else {
+            error.pointee = "No files to open." as NSString
+            return
+        }
+        open(urls, inNewWindow: Preferences.opensInNewWindowNow)
+        NSApp.activate()
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }

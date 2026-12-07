@@ -31,5 +31,6 @@ step "EditorCore benchmarks"
 (cd Packages/EditorCore && EDITORCORE_PERF=1 swift test -c release --filter CorePerfTests) > "$D/core.log" 2>&1
 
 MACHINE="$(sysctl -n hw.model) ($(sysctl -n machdep.cpu.brand_string)), macOS $(sw_vers -productVersion)"
+scripts/tools/forget-builds.sh
 step report
 /usr/bin/python3 -I scripts/tools/perf_gate.py "$D" "$REPORT" --machine "$MACHINE"

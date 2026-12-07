@@ -120,6 +120,15 @@ targets:
             CFBundleTypeRole: Viewer
             LSHandlerRank: Alternate
             LSItemContentTypes: [public.folder]
+        # Finder › Services › Open in CleanerEdit, for any selected files or folders; a keyboard shortcut can be
+        # set in System Settings › Keyboard › Keyboard Shortcuts › Services. Handled by AppDelegate.openFiles.
+        NSServices:
+          - NSMenuItem:
+              default: Open in CleanerEdit
+            NSMessage: openFiles
+            NSPortName: CleanerEdit
+            NSSendFileTypes: [public.item]
+            NSRequiredContext: {}
         # Sparkle 2 (sandboxed): installer launcher XPC service; downloads use our network.client entitlement.
         SUPublicEDKey: $(SPARKLE_PUBLIC_ED_KEY)
         SUEnableInstallerLauncherService: true

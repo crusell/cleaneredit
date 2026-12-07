@@ -15,4 +15,5 @@ if ! codesign -d --entitlements - --xml "$APP" 2>/dev/null | grep -q com.apple.s
   echo "error: $APP is not sandboxed" >&2
   exit 1
 fi
+scripts/tools/forget-builds.sh
 echo "Built $APP"

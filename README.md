@@ -21,6 +21,9 @@ responsive with huge files, and use little memory.
 - **Syntax highlighting** with tree-sitter for 22 languages.
 - **Markdown:** editing aids and a live preview. The preview never loads remote content.
 - **Multiple windows.** Tabs can be dragged between windows.
+- **Open from Finder:** Services › Open in CleanerEdit on any selected files or folders. Give it a shortcut in
+  System Settings › Keyboard › Keyboard Shortcuts › Services.
+- **Line numbers** (optional), and a Markdown preview that keeps single line breaks.
 - **Fonts:** pick any monospaced font and size in Settings › Editor. SF Mono is the default.
 - **Accessibility:** VoiceOver text area over a sliding window around the caret, and accessible tabs.
 - **Sandboxed** (App Sandbox, hardened runtime). Updates come through Sparkle 2 (EdDSA-signed appcast, opt-in
