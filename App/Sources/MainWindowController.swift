@@ -247,6 +247,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             }
         }
         editorView.showMinimap = Preferences.showMinimap
+        editorView.showLineNumbers = Preferences.showLineNumbers
         NotificationCenter.default.addObserver(self, selector: #selector(preferencesChanged(_:)),
                                                name: Preferences.didChange, object: nil)
         divider.onDrag = { [weak self] x in
@@ -961,6 +962,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     // MARK: Command palette and Go to Line (PLAN 3.10)
 
     private var palette: CommandPalette?
+    /// While the palette is open: a click anywhere else in the window closes it (the click still goes through).
+    private var paletteClickMonitor: Any?
 
     @objc func showCommandPalette(_ sender: Any?) { openPalette("", mode: .commands) }
     @objc func goToLine(_ sender: Any?) { openPalette(":", mode: .commands) }
@@ -976,12 +979,25 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         p.isHidden = false
         p.open(with: text, mode: mode)
         layoutPalette()
+        if paletteClickMonitor == nil {
+            paletteClickMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] e in
+                MainActor.assumeIsolated { self?.closePaletteIfOutside(e) }
+                return e
+            }
+        }
+    }
+
+    func closePaletteIfOutside(_ e: NSEvent) {
+        guard let p = palette, !p.isHidden, e.windowNumber == window?.windowNumber else { return }
+        if !p.bounds.contains(p.convert(e.locationInWindow, from: nil)) { closePalette() }
     }
 
     /// The folder index changed while the palette lists files.
     func paletteIndexChanged() { palette?.indexChanged() }
 
     func closePalette() {
+        if let m = paletteClickMonitor { NSEvent.removeMonitor(m) }
+        paletteClickMonitor = nil
         guard let p = palette, !p.isHidden else { return }
         p.isHidden = true
         window?.makeFirstResponder(editorView)
@@ -1049,8 +1065,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         Preferences.showMinimap = !editorView.showMinimap
     }
 
+    /// View › Show Line Numbers: the setting, so every window follows.
+    @objc func toggleLineNumbers(_ sender: Any?) {
+        Preferences.showLineNumbers = !editorView.showLineNumbers
+    }
+
     @objc func preferencesChanged(_ note: Notification) {
         editorView.showMinimap = Preferences.showMinimap
+        editorView.showLineNumbers = Preferences.showLineNumbers
         editorView.updateFont()
     }
 
@@ -1094,6 +1116,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             return (activeDocument?.isEditable ?? false) && currentSearch != nil
         case #selector(toggleMinimap(_:)):
             item.state = editorView.showMinimap ? .on : .off
+            return true
+        case #selector(toggleLineNumbers(_:)):
+            item.state = editorView.showLineNumbers ? .on : .off
             return true
         case #selector(toggleMarkdownPreview(_:)):
             item.title = preview == nil ? "Show Markdown Preview" : "Hide Markdown Preview"
