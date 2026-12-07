@@ -489,8 +489,15 @@ extension EditorView: @MainActor NSTextInputClient {
         let p = convert(event.locationInWindow, from: nil)
         dragMode = .text
         if minimapWidth > 0, minimapRect.contains(p) {
-            dragMode = .minimap
-            return minimapJump(p)
+            // A click outside the viewport box centers the clicked line. Dragging then moves the box like a
+            // scroller knob, keeping the pointer where it grabbed it.
+            var box = minimap.box(self)
+            if tree.newlinesKnown, !(p.y >= box.y && p.y < box.y + box.height) {
+                center(offset: tree.lineStart(minimap.line(at: p, in: self)))
+                box = minimap.box(self)
+            }
+            dragMode = .minimap(grab: p.y - box.y)
+            return
         }
         guard let o = byteOffset(at: p) else { return }
         let flags = event.modifierFlags
@@ -513,8 +520,8 @@ extension EditorView: @MainActor NSTextInputClient {
     override func mouseDragged(with event: NSEvent) {
         let p = convert(event.locationInWindow, from: nil)
         switch dragMode {
-        case .minimap:
-            minimapJump(p)
+        case .minimap(let grab):
+            minimapDrag(p, grab: grab)
         case .column(let start):
             columnSelect(from: start, to: p)
             selectionChanged()
@@ -533,11 +540,15 @@ extension EditorView: @MainActor NSTextInputClient {
         }
     }
 
-    enum DragMode { case text, minimap, column(start: NSPoint) }
+    enum DragMode { case text, minimap(grab: CGFloat), column(start: NSPoint) }
 
-    private func minimapJump(_ p: NSPoint) {
+    private func minimapDrag(_ p: NSPoint, grab: CGFloat) {
         guard tree.newlinesKnown else { return }
-        center(offset: tree.lineStart(minimap.line(at: p, in: self)))
+        let t = minimap.topLine(forBoxAt: p.y - grab, in: self)
+        let line = Int(t)
+        scrollTo(offset: tree.lineStart(line))
+        scroll(by: CGSize(width: 0, height: ((t - Double(line)) * Double(style.rowHeight)).rounded(.down)))
+        needsDisplay = true
     }
 
     /// One selection per visible row between the two points, at the same x on each (rows outside the view are

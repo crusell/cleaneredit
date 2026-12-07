@@ -143,6 +143,27 @@ final class MultiCursorViewTests: XCTestCase {
         v.renderFrame()
         let top = v.tree.newlines(before: v.anchor)
         XCTAssertEqual(top + Int(v.bounds.height / v.style.rowHeight / 2), target, accuracy: 2)
+
+        // Dragging moves the viewport box with the pointer, like a scroller knob.
+        func drag(_ type: NSEvent.EventType, _ y: CGFloat) -> NSEvent {
+            NSEvent.mouseEvent(with: type, location: v.convert(NSPoint(x: r.midX, y: y), to: nil), modifierFlags: [],
+                               timestamp: 0, windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+        }
+        let box = v.minimap.box(v)
+        let grabY = box.y + box.height / 2
+        v.mouseDown(with: drag(.leftMouseDown, grabY))
+        XCTAssertEqual(v.minimap.box(v).y, box.y, accuracy: 0.01, "grabbing the box does not move it")
+        for dy in stride(from: CGFloat(10), through: 60, by: 10) {
+            v.mouseDragged(with: drag(.leftMouseDragged, grabY + dy))
+            XCTAssertEqual(v.minimap.box(v).y, box.y + dy, accuracy: 1)
+        }
+        XCTAssertGreaterThan(v.tree.newlines(before: v.anchor), top)
+        // Past the bottom: the end of the document.
+        v.mouseDragged(with: drag(.leftMouseDragged, v.bounds.height + 200))
+        v.renderFrame()
+        XCTAssertEqual(v.tree.newlines(before: v.anchor), 20_000 - Int(v.bounds.height / v.style.rowHeight), accuracy: 1)
+        v.mouseDragged(with: drag(.leftMouseDragged, -200))
+        XCTAssertEqual(v.anchor, 0)
         v.showMinimap = false
         XCTAssertEqual(v.minimapWidth, 0)
     }

@@ -205,6 +205,35 @@ final class Minimap {
     // MARK: Mouse
 
     /// Document line under a point of the strip, from the last frame's placement.
+    /// Points per line in the strip.
+    private func lineHeight(_ view: EditorView) -> CGFloat { Self.linePixels / view.scale }
+
+    /// The viewport box for the current scroll position (y and height in view points).
+    func box(_ view: EditorView) -> (y: CGFloat, height: CGFloat) {
+        let lh = lineHeight(view)
+        let p = place(view)
+        let y = view.tree.newlinesKnown ? (CGFloat(p.top - p.first) + view.yOffset / view.style.rowHeight) * lh : 0
+        return (y, view.bounds.height / view.style.rowHeight * lh)
+    }
+
+    /// The top line (with a fraction) that puts the viewport box at `y`: the inverse of `place`, so a dragged box
+    /// follows the pointer like a scroller knob.
+    func topLine(forBoxAt y: CGFloat, in view: EditorView) -> Double {
+        let tree = view.tree
+        let lh = lineHeight(view)
+        let cap = capacity(view)
+        let viewRows = max(1, Int(view.bounds.height / view.style.rowHeight))
+        let total = tree.newlineCount + 1
+        let t: Double
+        if total <= cap {
+            t = Double(y / lh)
+        } else {
+            let travel = Double(max(1, cap - viewRows)) * Double(lh)
+            t = Double(y) / travel * Double(max(1, total - viewRows))
+        }
+        return min(max(0, t), Double(max(0, total - viewRows)))
+    }
+
     func line(at point: NSPoint, in view: EditorView) -> Int {
         let k = Int((point.y * view.scale / Self.linePixels).rounded(.down))
         return max(0, firstLine + k)
