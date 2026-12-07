@@ -193,7 +193,7 @@ MacBook Air M3 (Mac15,13), macOS 26.7.3, Release build, sandboxed. **The screen 
 `docs/perf-results.md`; the raw files are in `build/perf-gate/`, which is not committed.
 
 The numbers below are from gate attempt 2's run on the final code (space-efficient malloc). The previous run
-(gate attempt 1, before that change) had 16 of 23 passing; its numbers are in parentheses where they differ in
+(gate attempt 1, before that change) had 16 of 23 passing; its numbers are in the Notes column where they differ in
 result or matter for comparison. Both runs are on the same machine with the screen locked; frame and CPU times
 varied between sessions by more than the malloc change (see the A/B under Space-efficient malloc).
 
