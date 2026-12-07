@@ -18,6 +18,17 @@ final class EditorViewTests: XCTestCase {
 
     func text(_ v: EditorView) -> String { String(decoding: v.tree.copyBytes(0..<v.tree.byteCount), as: UTF8.self) }
 
+    /// 0.1.0 regression: AppKit never asks this CAMetalLayer-backed view to draw on screen, so typing changed the
+    /// text but nothing was drawn. Marking the view dirty must draw a frame by itself, one per run-loop pass.
+    func testTypingDrawsAFrameWithoutAnAppKitDisplayPass() throws {
+        let v = try makeView("abc")
+        let before = EditorView.framesEncoded
+        v.insertText("x", replacementRange: NSRange(location: NSNotFound, length: 0))
+        v.insertText("y", replacementRange: NSRange(location: NSNotFound, length: 0))
+        RunLoop.main.run(until: Date() + 0.2)
+        XCTAssertEqual(EditorView.framesEncoded, before + 1)
+    }
+
     func testLayoutRowsFollowLines() throws {
         let v = try makeView("one\r\ntwo\n\nthree")
         XCTAssertEqual(v.rows.map(\.lineStart), [0, 5, 9, 10])

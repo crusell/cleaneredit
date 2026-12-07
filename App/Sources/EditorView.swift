@@ -597,7 +597,31 @@ final class EditorView: NSView {
 
     // MARK: Drawing
 
-    override func updateLayer() {
+    override func updateLayer() { drawIfVisible() }
+
+    /// The view's dirty flag follows its CAMetalLayer, which ignores display requests: `needsDisplay = true` reads
+    /// back false and AppKit never calls `updateLayer` on screen. So marking the view dirty schedules the frame
+    /// itself: one per run-loop pass, however often it is marked.
+    override var needsDisplay: Bool {
+        get { super.needsDisplay }
+        set {
+            super.needsDisplay = newValue
+            if newValue { scheduleFrame() }
+        }
+    }
+    private var frameScheduled = false
+
+    private func scheduleFrame() {
+        guard !frameScheduled else { return }
+        frameScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.frameScheduled = false
+            self.drawIfVisible()
+        }
+    }
+
+    private func drawIfVisible() {
         // Hidden: drawn when it shows again (isHiddenFromScreen).
         if !isHiddenFromScreen || Self.renderOffscreen { renderFrame() }
     }
