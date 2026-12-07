@@ -189,8 +189,8 @@ public final class SessionStore: @unchecked Sendable {
     public let directory: URL
     public let buffers: URL
     public let orphaned: URL
-    public var manifestURL: URL { directory.appendingPathComponent("session.plist") }
-    public var backupURL: URL { directory.appendingPathComponent("session.plist.bak") }
+    public var manifestURL: URL { SessionStoreFiles(directory: directory).manifest }
+    public var backupURL: URL { SessionStoreFiles(directory: directory).backup }
 
     public static let orphanLifetime: TimeInterval = 7 * 24 * 3600
 
@@ -225,8 +225,9 @@ public final class SessionStore: @unchecked Sendable {
     /// superseded by a valid manifest, which are deleted. Orphans older than 7 days are removed.
     public func load(now: Date = Date()) -> Loaded? {
         removeTemporaryFiles()
-        let current = (try? Data(contentsOf: manifestURL)).flatMap { d in Self.decode(d).map { (d, $0) } }
-        let backup = (try? Data(contentsOf: backupURL)).flatMap { d in Self.decode(d).map { (d, $0) } }
+        let early = Self.takePrefetch(for: directory)
+        let current = early.map(\.current) ?? Self.read(manifestURL)
+        let backup = early.map(\.backup) ?? Self.read(backupURL)
         var chosen: (Data, SessionManifest)?
         var fromBackup = false
         if let c = current, isComplete(c.1) {
@@ -448,6 +449,43 @@ public final class SessionStore: @unchecked Sendable {
         return try PropertyListSerialization.data(fromPropertyList: envelope, format: .binary, options: 0)
     }
 
+    // MARK: Early read
+
+    /// Both manifests, read and decoded on a background thread started at launch (`prefetch`).
+    private final class Prefetch: @unchecked Sendable {
+        let directory: URL
+        let done = DispatchSemaphore(value: 0)
+        var current: (Data, SessionManifest)?
+        var backup: (Data, SessionManifest)?
+        init(directory: URL) { self.directory = directory }
+    }
+    nonisolated(unsafe) private static var prefetched: Prefetch?
+
+    /// Starts reading and decoding the manifests of `directory` on a background thread, so it overlaps the app's
+    /// own launch work; the next `load()` of a store in that directory uses the result. Decoding the first time
+    /// costs several ms (plist decoder and type metadata). Call at most once, before any store loads.
+    public static func prefetch(directory: URL) {
+        let p = Prefetch(directory: directory)
+        prefetched = p
+        let store = SessionStoreFiles(directory: directory)
+        Thread.detachNewThread {
+            p.current = read(store.manifest)
+            p.backup = read(store.backup)
+            p.done.signal()
+        }
+    }
+
+    private static func takePrefetch(for directory: URL) -> Prefetch? {
+        guard let p = prefetched, p.directory == directory else { return nil }
+        prefetched = nil
+        p.done.wait()
+        return p
+    }
+
+    private static func read(_ url: URL) -> (Data, SessionManifest)? {
+        (try? Data(contentsOf: url)).flatMap { d in decode(d).map { (d, $0) } }
+    }
+
     /// Nil if the data is not a manifest of this schema or the checksum does not match.
     public static func decode(_ data: Data) -> SessionManifest? {
         guard let env = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
@@ -497,5 +535,15 @@ public final class SessionStore: @unchecked Sendable {
         for (u, d) in orphanDates() where now.timeIntervalSince(d ?? now) > Self.orphanLifetime {
             try? FileManager.default.removeItem(at: u)
         }
+    }
+}
+
+/// The manifest file names in a session directory.
+private struct SessionStoreFiles {
+    let manifest: URL
+    let backup: URL
+    init(directory: URL) {
+        manifest = directory.appendingPathComponent("session.plist")
+        backup = directory.appendingPathComponent("session.plist.bak")
     }
 }

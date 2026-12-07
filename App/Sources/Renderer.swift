@@ -28,11 +28,32 @@ final class Renderer {
     let queue: MTLCommandQueue
     let pipeline: MTLRenderPipelineState
     let atlas: GlyphAtlas
-    static let pixelFormat = MTLPixelFormat.bgra8Unorm
+    nonisolated static let pixelFormat = MTLPixelFormat.bgra8Unorm
     /// Time to load the precompiled default.metallib and build the pipeline (measurement).
     private(set) static var shaderLoadMs: Double = 0
 
-    private init?() {
+    /// Metal setup that needs no main thread: device, queue, precompiled library, pipeline. Started on a background
+    /// thread at launch (`prewarm`, from main.swift) so it overlaps AppKit's own launch work.
+    private struct Core: @unchecked Sendable {
+        let device: MTLDevice
+        let queue: MTLCommandQueue
+        let pipeline: MTLRenderPipelineState
+        let loadMs: Double
+    }
+    nonisolated(unsafe) private static var core: Core?
+    private static let coreReady = DispatchSemaphore(value: 0)
+    nonisolated(unsafe) private static var prewarmed = false
+
+    /// Call once, before NSApplication starts. Renderer.shared waits for it.
+    nonisolated static func prewarm() {
+        prewarmed = true
+        Thread.detachNewThread {
+            core = makeCore()
+            coreReady.signal()
+        }
+    }
+
+    nonisolated private static func makeCore() -> Core? {
         guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue() else { return nil }
         let t0 = Perf.now()
         // default.metallib is compiled by Xcode from Shaders.metal; no runtime shader compilation.
@@ -44,17 +65,24 @@ final class Renderer {
         d.vertexFunction = library.makeFunction(name: "quad_vertex")
         d.fragmentFunction = library.makeFunction(name: "quad_fragment")
         let ca = d.colorAttachments[0]!
-        ca.pixelFormat = Self.pixelFormat
+        ca.pixelFormat = pixelFormat
         ca.isBlendingEnabled = true
         ca.sourceRGBBlendFactor = .one
         ca.sourceAlphaBlendFactor = .one
         ca.destinationRGBBlendFactor = .oneMinusSourceAlpha
         ca.destinationAlphaBlendFactor = .oneMinusSourceAlpha
         guard let pipeline = try? device.makeRenderPipelineState(descriptor: d) else { return nil }
-        Self.shaderLoadMs = Perf.ms(Perf.now() - t0)
-        self.device = device
-        self.queue = queue
-        self.pipeline = pipeline
+        return Core(device: device, queue: queue, pipeline: pipeline, loadMs: Perf.ms(Perf.now() - t0))
+    }
+
+    private init?() {
+        if !Self.prewarmed { Self.prewarm() }   // hosted tests start without main.swift's call
+        Self.coreReady.wait()                   // once: `shared` is created once
+        guard let core = Self.core else { return nil }
+        Self.shaderLoadMs = core.loadMs
+        device = core.device
+        queue = core.queue
+        pipeline = core.pipeline
         atlas = GlyphAtlas(device: device)
     }
 }

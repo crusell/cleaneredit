@@ -89,7 +89,7 @@ extension MainWindowController {
         onFolderIndexChange?()
     }
 
-    func setUpSidebarActions() {
+    func setUpSidebarActions(_ sidebar: SidebarView) {
         sidebar.onOpen = { [weak self] url in self?.open([url]) }
         sidebar.onNewFile = { [weak self] dir in self?.newFile(in: dir) }
         sidebar.onRename = { [weak self] path in self?.rename(path) }

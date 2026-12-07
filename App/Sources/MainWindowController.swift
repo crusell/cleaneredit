@@ -138,7 +138,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     let editorView: EditorView
     private let tabBar = TabBarView()
     private let statusBar = StatusBarView()
-    let findBar = FindBar()
+    /// Built on first use: it starts hidden, and building it costs about 14 ms of cold start.
+    lazy var findBar: FindBar = makeFindBar()
     private(set) var isFindBarVisible = false
     /// Shown while no tab is active.
     private let placeholder: Document
@@ -157,7 +158,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     weak var session: SessionController?
     /// The open folder (PLAN 3.11), one per window.
     var folder: FolderController?
-    let sidebar = SidebarView()
+    /// Built when a folder first opens: it starts hidden, and its outline view costs about 8 ms of cold start.
+    lazy var sidebar: SidebarView = makeSidebar()
     let divider = SidebarDivider()
     var isSidebarVisible = false
     var sidebarWidth: CGFloat = SidebarView.defaultWidth
@@ -186,9 +188,15 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     private init(editorView view: EditorView, placeholder: Document) {
         editorView = view
         self.placeholder = placeholder
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1000, height: 720),
-                              styleMask: [.titled, .closable, .miniaturizable, .resizable],
-                              backing: .buffered, defer: false)
+        let style: NSWindow.StyleMask = [.titled, .closable, .miniaturizable, .resizable]
+        // Created at the saved size: resizing a new window to it (setFrameAutosaveName below) cost ~18 ms of cold
+        // start. The autosave string starts with the frame: "x y width height ...".
+        var rect = NSRect(x: 0, y: 0, width: 1000, height: 720)
+        let saved = UserDefaults.standard.string(forKey: "NSWindow Frame MainWindow")?.split(separator: " ").compactMap { Double($0) }
+        if let n = saved, n.count >= 4 {
+            rect = NSWindow.contentRect(forFrameRect: NSRect(x: n[0], y: n[1], width: n[2], height: n[3]), styleMask: style)
+        }
+        let window = NSWindow(contentRect: rect, styleMask: style, backing: .buffered, defer: true)
         window.isReleasedWhenClosed = false
         window.isRestorable = false
         window.tabbingMode = .disallowed
@@ -197,9 +205,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         window.contentView = content
         super.init(window: window)
         content.controller = self
-        for v in [sidebar, divider, tabBar, findBar, editorView, statusBar] as [NSView] { content.addSubview(v) }
-        findBar.isHidden = true
-        sidebar.isHidden = true
+        for v in [divider, tabBar, editorView, statusBar] as [NSView] { content.addSubview(v) }
         divider.isHidden = true
         window.initialFirstResponder = editorView
         window.delegate = self
@@ -232,13 +238,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             self?.session?.noteChange()
             self?.editorViewportChanged()
         }
-        findBar.onChange = { [weak self] in self?.searchChanged() }
-        findBar.onFind = { [weak self] forward in self?.find(forward: forward) }
-        findBar.onClose = { [weak self] in self?.closeFindBar(nil) }
-        findBar.onSelectAll = { [weak self] in self?.selectAllMatches(nil) }
-        findBar.onReplace = { [weak self] in self?.replace(nil) }
-        findBar.onReplaceAll = { [weak self] in self?.replaceAll(nil) }
-        findBar.onLayoutChange = { [weak self] in self?.window?.contentView?.needsLayout = true }
         editorView.onHighlightTooExpensive = { [weak self] in
             guard let self else { return }
             self.editorView.findHighlight = nil
@@ -256,11 +255,32 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             self.window?.contentView?.needsLayout = true
             self.session?.noteChange()
         }
-        setUpSidebarActions()
         refresh()
     }
 
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
+
+    private func makeSidebar() -> SidebarView {
+        let bar = SidebarView()
+        bar.isHidden = true
+        window?.contentView?.addSubview(bar, positioned: .below, relativeTo: divider)
+        setUpSidebarActions(bar)
+        return bar
+    }
+
+    private func makeFindBar() -> FindBar {
+        let bar = FindBar()
+        bar.isHidden = true
+        window?.contentView?.addSubview(bar, positioned: .below, relativeTo: editorView)
+        bar.onChange = { [weak self] in self?.searchChanged() }
+        bar.onFind = { [weak self] forward in self?.find(forward: forward) }
+        bar.onClose = { [weak self] in self?.closeFindBar(nil) }
+        bar.onSelectAll = { [weak self] in self?.selectAllMatches(nil) }
+        bar.onReplace = { [weak self] in self?.replace(nil) }
+        bar.onReplaceAll = { [weak self] in self?.replaceAll(nil) }
+        bar.onLayoutChange = { [weak self] in self?.window?.contentView?.needsLayout = true }
+        return bar
+    }
 
     private final class ContentView: NSView {
         weak var controller: MainWindowController?
@@ -372,7 +392,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         updatePreview()
         if isFindBarVisible { updateSearch() } else { editorView.findHighlight = nil }
         refresh()
-        if window?.firstResponder !== findBar.field.currentEditor() { window?.makeFirstResponder(editorView) }
+        if !isFindBarVisible || window?.firstResponder !== findBar.field.currentEditor() { window?.makeFirstResponder(editorView) }
         if doc.hasExternalConflict { askAboutConflict(doc) }
         session?.flush()            // PLAN 5: also on tab switch
     }
