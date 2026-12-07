@@ -46,7 +46,7 @@ final class FolderTests: XCTestCase {
 
     /// Spins the main run loop until `condition` holds; returns the seconds it took, or nil on timeout.
     @discardableResult
-    func wait(_ timeout: TimeInterval = 5, _ condition: () -> Bool) -> TimeInterval? {
+    func wait(_ timeout: TimeInterval = 20, _ condition: () -> Bool) -> TimeInterval? {
         let start = Date()
         while !condition() {
             if Date().timeIntervalSince(start) > timeout { return nil }

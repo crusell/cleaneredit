@@ -140,15 +140,19 @@ final class FindInFilesView: NSView, NSTableViewDataSource, NSTableViewDelegate,
         let start = Perf.now()
         task = Task.detached(priority: .userInitiated) { [weak self] in
             let state = Perf.signposter.beginInterval("FindInFiles")
-            let result = await Result { () async throws(PCRE2Regex.Error) -> FindInFiles.Summary in
-                try await FindInFiles.run(search, root: root, files: files, buffers: buffers, options: options) { batch in
+            let result: Result<FindInFiles.Summary, PCRE2Regex.Error>
+            do throws(PCRE2Regex.Error) {
+                result = .success(try await FindInFiles.run(search, root: root, files: files, buffers: buffers,
+                                                            options: options) { batch in
                     DispatchQueue.main.async {
                         MainActor.assumeIsolated {
                             guard let self, self.generation == gen else { return }
                             self.append(batch, paths: batch.map { files.bytes($0.file) })
                         }
                     }
-                }
+                })
+            } catch {
+                result = .failure(error)
             }
             Perf.signposter.endInterval("FindInFiles", state)
             let ms = Perf.ms(Perf.now() - start)
