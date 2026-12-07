@@ -19,3 +19,8 @@ jobs:
         run: brew install xcodegen
       - name: Tests
         run: scripts/test.sh
+      - name: Show test failures
+        if: failure()
+        run: |
+          R=$(ls -td build/DerivedData/Logs/Test/*.xcresult | head -1)
+          xcrun xcresulttool get test-results summary --path "$R" --format json | python3 -c 'import json,sys; [print(f["testName"], "\n ", f["failureText"]) for f in json.load(sys.stdin).get("testFailures", [])]'
