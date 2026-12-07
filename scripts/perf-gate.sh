@@ -5,6 +5,7 @@
 # measure-windows.sh, measure-restore.sh, the hot-exit harness (autosave main-thread time) and the EditorCore
 # benchmarks. Raw files go to build/perf-gate/. Takes about 20-30 minutes; the fixtures need about 6 GB of disk.
 # Usage: scripts/perf-gate.sh [report=docs/perf-results.md] [harness-runs=5]
+# CE_BENCH_OFFSCREEN=1 renders offscreen (frames timed by GPU completion), for example over Screen Sharing.
 # Exit status: 0 if every budget passes, 1 otherwise (the report is written either way).
 set -uo pipefail
 cd "$(dirname "$0")/.."
