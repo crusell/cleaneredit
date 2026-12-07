@@ -606,13 +606,14 @@ final class EditorView: NSView {
         }
         guard tree.newlinesKnown, let first = rows.first else { return }
         let atlas = renderer.atlas
-        let fonts = shaper.fonts, colorFonts = shaper.fontIsColor
         let right = gutterWidth - style.advance
         var n = tree.newlines(before: first.lineStart) + 1
         for (k, r) in rows.enumerated() {
             defer { if r.endsLine { n += 1 } }
             guard r.startsLine else { continue }   // a wrapped line is numbered on its first row
             let shaped = shaper.shape(Array(String(n).utf8))
+            // After shaping: the digits may register a font the frame's text did not use (an empty document).
+            let fonts = shaper.fonts, colorFonts = shaper.fontIsColor
             let color = litRows.contains(k) ? theme.text : theme.lineNumber
             let baseline = Float(((r.y + style.baseline) * sc).rounded())
             let x0 = Float(right - shaped.width) * s

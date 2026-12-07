@@ -109,6 +109,18 @@ final class EditorViewTests: XCTestCase {
         XCTAssertLessThan(try XCTUnwrap(v.byteOffset(at: NSPoint(x: v.textRight - 1, y: v.style.rowHeight / 2))), second)
     }
 
+    /// Crash in 0.2.1: line numbers in a font no glyph had used yet (an empty document at launch) indexed the
+    /// shaper's font list as it was before the digits were shaped.
+    func testLineNumbersInAFontNotYetUsed() throws {
+        Preferences.editorFontFamily = "Courier"
+        let v = try makeView("")
+        v.showLineNumbers = true
+        v.renderFrame()
+        XCTAssertTrue(v.shaper.fonts.contains { (CTFontCopyFamilyName($0) as String) == "Courier" })
+        Preferences.editorFontFamily = nil
+        RunLoop.main.run(until: Date() + 0.1)      // frames this scheduled draw now, not in the next test
+    }
+
     func testSoftWrapNumbersLinesOnceAndTurnsOff() throws {
         let line = (0..<60).map { "word\($0)" }.joined(separator: " ")
         let v = try makeWrapped(line + "\nshort")
