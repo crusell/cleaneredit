@@ -121,7 +121,20 @@ Branch `phase-9-release`. PLAN section 8, Phase 9, with 3.6 Accessibility, 3.12 
     median of the last quarter minus the median of the first quarter, and the least-squares slope projected over
     the run. It needs at least 4 samples. malloc bytes in use are reported alongside.
 - **Memory pressure:** `AppDelegate.purgeCaches` now also calls `malloc_zone_pressure_relief` after dropping the
-  caches (see Soak). Before, the memory freed by dropped syntax trees stayed dirty in malloc's regions.
+  caches. On macOS 26.7 it releases nothing (see the next items and Soak); it is kept because it is harmless and
+  other allocators honor it.
+- **Space-efficient malloc** (added at gate attempt 2; `LSEnvironment` in `project.yml`, `MallocSpaceEfficient=1`).
+  macOS 26's default allocator keeps about half of all freed memory dirty, and `malloc_zone_pressure_relief` returns
+  0 bytes. A C test on this machine: 200 MB of 400-byte blocks, all freed, leaves 111 MB in the footprint; the same
+  with 64 B to 30 KB blocks leaves 40–60%. The memory-event SPI and the other `Malloc*` knobs tried changed nothing.
+  With `MallocSpaceEfficient=1` the same test leaves 5.6 MB. So the app's footprint was the high-water mark of past
+  work: the soak sampled 280–330 MB with 44 MB in use (see Soak).
+  - LaunchServices sets `LSEnvironment` for Finder, Dock and `open` launches (checked: `ps -E` on an app launched
+    with `open` shows the variable). Scripts that run the binary directly (`measure*.sh`, `soak.sh`,
+    `hotexit-harness.sh`, `spikes.sh`, `truncate-test.sh`) export it themselves, so measurements match real
+    launches; `MallocSpaceEfficient=0 scripts/measure.sh` compares. The bench `config` event reports the mode.
+  - Cost: scroll frame CPU p95 is about 0.1–0.2 ms higher (two A/B runs each of `scripts/measure.sh`: log
+    2.13/2.24 → 2.33/2.30 ms, minified 3.60/3.59 → 3.68/3.79 ms). That budget fails either way (see Measurements).
 - **Syntax trees in their own malloc zones** (added at the gate; EditorCore target `CTreeSitterZone`, `TreeZone` in
   `Highlighter.swift`). `malloc_zone_pressure_relief` turned out not to return the pages of dropped trees: in the
   soak, a zone holding only tree-sitter memory kept 146 MB dirty with 79 KB allocated. Now each family of trees
@@ -146,7 +159,8 @@ Branch `phase-9-release`. PLAN section 8, Phase 9, with 3.6 Accessibility, 3.12 
   - `FootprintTrendTests` (5 tests): flat with noise, a steady leak, warm-up ignored, a late ramp caught by the
     medians, too few samples.
 - App `ReleaseTests` (9 tests):
-  - document types, plus no feed URL and no `SUEnableAutomaticChecks` in ad-hoc builds;
+  - document types, plus no feed URL and no `SUEnableAutomaticChecks` in ad-hoc builds, and
+    `LSEnvironment` sets `MallocSpaceEfficient` (gate attempt 2);
   - the privacy manifest's contents;
   - every acknowledged component;
   - the open-in-new-window setting with Option;
@@ -162,14 +176,14 @@ Branch `phase-9-release`. PLAN section 8, Phase 9, with 3.6 Accessibility, 3.12 
 
 | Item (task and PLAN 8 Phase 9) | Status |
 |---|---|
-| Full test suite runs | **PASS** (gate re-run from a clean `build/`): `scripts/test.sh`. EditorCore 142 Swift Testing + 10 XCTest; SessionCore 23; MarkdownCore 10; perf-gate evaluator 4; app 112 (110 unit including 9 `ReleaseTests`, plus 2 `RenderPerfTests`). 0 failures. The 16 EditorCore benchmarks are skipped unless `EDITORCORE_PERF=1` (`scripts/test.sh --perf`, and the perf gate runs them). |
-| Perf gate runs, results in `docs/perf-results.md` (pass/fail per budget) | **Runs: yes. Gate: FAIL**, 16 of 23 budgets pass in the recorded run (gate re-run on the final code). Six misses were seen in earlier phases; the seventh, open 1 GB to first paint (247 ms), was a single outlier: two re-runs of `measure.sh` gave 92.9 and 72.2 ms. Per PLAN 3.12, a missed budget blocks the release. |
-| 15-minute soak shows flat footprint | **Not met.** Five 15-minute runs (two in the phase, three at the gate). malloc bytes in use are flat in every run (43.6 → 44.0 MB, so no leak at this length). With the tree zones the footprint no longer steps to 260–300 MB: it held 148–158 MB for 12 minutes. But the verdict is still "flat": false (growth +7.4 MB against 3 MB), from a low first sample (58.7 MB) and a final step to 180 MB. See Soak. |
-| Release build produces an ad-hoc signed, sandboxed app | **PASS** (re-checked at the gate): `scripts/build.sh` (Release): `Signature=adhoc`, flags `adhoc,runtime`, entitlements as in PLAN 4 plus the ad-hoc `disable-library-validation` (Phase 0 deviation). `build.sh` now fails without the sandbox entitlement. `scripts/release/dry-run.sh` packs it into a DMG (5.8 MB) and signs and verifies an appcast. |
+| Full test suite runs | **PASS** (gate attempt 2, from a clean `build/` and package `.build/`, before and after its change): `scripts/test.sh`. EditorCore 142 Swift Testing + 10 XCTest; SessionCore 23; MarkdownCore 10; perf-gate evaluator 4; app 112 (110 unit including 9 `ReleaseTests`, plus 2 `RenderPerfTests`). 0 failures. The 16 EditorCore benchmarks are skipped unless `EDITORCORE_PERF=1` (`scripts/test.sh --perf`, and the perf gate runs them). |
+| Perf gate runs, results in `docs/perf-results.md` (pass/fail per budget) | **Runs: yes. Gate: FAIL**, 18 of 23 budgets pass (gate attempt 2, final code). The five misses were all seen in earlier phases. Per PLAN 3.12, a missed budget blocks the release. |
+| 15-minute soak shows flat footprint | **PASS** (gate attempt 2, with space-efficient malloc): `scripts/soak.sh 900 build/soak-15m.jsonl 30`: 916 s, 256 cycles, footprint 49.2–49.8 MB in all 16 samples after the files opened, verdict "flat": true (growth −0.2 MB, projected −0.1 MB, tolerance 3 MB); `soak.sh` exits 0. Before that change the same command failed at the gate (280–330 MB). See Soak. |
+| Release build produces an ad-hoc signed, sandboxed app | **PASS** (re-checked at gate attempt 2): `scripts/build.sh` (Release): `Signature=adhoc`, flags `adhoc,runtime`, entitlements as in PLAN 4 plus the ad-hoc `disable-library-validation` (Phase 0 deviation), `LSEnvironment` present. `build.sh` fails without the sandbox entitlement. `scripts/release/dry-run.sh` packs it into a DMG (5.8 MB) and signs and verifies an appcast. |
 | RELEASE.md lists remaining human steps | **Done**: `docs/RELEASE.md`. |
 | VoiceOver can read, navigate and edit | Implemented and unit-tested at the API level; the VoiceOver session itself is a manual check. |
 | Notarized DMG installs on a clean macOS 26 machine and updates N → N+1 via Sparkle | Not possible here: there are no credentials. The pipeline is scripted and dry-run; RELEASE.md steps 2–8. |
-| Full budget table and 8-hour soak pass | The budget table fails (7 rows in the recorded run, 6 of them persistent). The 8-hour soak was not run (task scope: the 15-minute version); `scripts/soak.sh` defaults to 8 h. |
+| Full budget table and 8-hour soak pass | The budget table fails (5 rows in the recorded run). The 8-hour soak was not run (task scope: the 15-minute version); `scripts/soak.sh` defaults to 8 h. |
 | Public repo | Not done: there is no remote, and the license is not confirmed (RELEASE.md setup steps 1 and 6). |
 
 ## Measurements vs budgets
@@ -178,34 +192,36 @@ MacBook Air M3 (Mac15,13), macOS 26.7.3, Release build, sandboxed. **The screen 
 `Bench` rendered offscreen and frame times are GPU completion, not present-to-present. The full table is
 `docs/perf-results.md`; the raw files are in `build/perf-gate/`, which is not committed.
 
-The numbers below are from the gate's re-run on the final code (commit "syntax trees in their own malloc zones").
-The phase's own run, before that change, had 17 of 23 passing; it is noted where it differs.
+The numbers below are from gate attempt 2's run on the final code (space-efficient malloc). The previous run
+(gate attempt 1, before that change) had 16 of 23 passing; its numbers are in parentheses where they differ in
+result or matter for comparison. Both runs are on the same machine with the screen locked; frame and CPU times
+varied between sessions by more than the malloc change (see the A/B under Space-efficient malloc).
 
 | Budget | Measured | Result | Notes |
 |---|---|---|---|
-| Cold start, empty session < 120 ms | median 196 ms (516, 187, 204, 172) | **FAIL** | A miss since Phase 0 (Phase 1: 161–233 ms; phase run: median 211). The 516 ms is the first launch after a rebuild. |
-| Cold start, 30 restored tabs < 200 ms | median 243 ms (243, 239, 255) | **FAIL** | New measurement (phase run: 231). Most of it is the same launch cost as the empty start. |
-| Open 1 GB to first paint < 100 ms | 247 ms | **FAIL** | An outlier: document open 28.8 ms, but the first frame took 68 ms of CPU. Two re-runs of `scripts/measure.sh`: 92.9 and 72.2 ms (phase run: 92.7). Close to the budget, as in Phase 3 (59–121 ms). The file is not highlighted, so the tree zones do not touch this path. |
-| 1 GB line index < 1 s | 321 ms | PASS | |
-| Jump in 1 GB < 16 ms | max 2.99 ms | PASS | |
-| Scrolling, no frame over 8.3 ms | 1 frame of 9.31 ms (`log-1g.log`); all other files max ≤ 5.4 ms | **FAIL** | Offscreen GPU-completion time; single outliers, in a different file each run (phase run: 9.53 ms in `utf16le-256m.txt`; the gate's first run passed). |
-| Keystroke p99 < 8 ms | worst 3.75 ms (`text-2g.txt`) | PASS | All 9 files; highlighted 10 MB sources 0.45–0.84 ms, 1 MB Markdown with the preview on 2.93 ms. |
-| Literal search next < 50 ms | 0.48 ms | PASS | |
-| Literal search all, 1 GB < 1.5 s | 25.2 ms | PASS | Parallel count, warm cache. |
-| Regex all, 1 GB < 2 s | 63.5 ms | PASS | |
-| Folder tree shown < 100 ms | 77.5 ms | PASS | |
-| Folder index 100k < 2 s | 741 ms | PASS | |
-| Find in files 1 GB / 50k files < 2 s | 25.3 s in the app; EditorCore benchmark 1.68 s | **FAIL** | Same cause as Phase 5: Microsoft Defender scans each file the app process opens. The core benchmark passes (phase run: 2.05 s; Phase 5: 1.69 s). |
-| Memory, empty window < 35 MB | 37.3 MB | **FAIL** | Drift noted in Phase 7 (37.7 MB, the same on `main`). |
-| Memory, 1 GB file < 80 MB | 51.0 MB | PASS | |
-| Memory, 30 restored tabs < 60 MB | 45.7–45.8 MB | PASS | New measurement. |
-| Memory, 100k folder indexed < 20 MB above baseline | 13.2 MB | PASS | |
-| Minimap < 5 MB, scroll budget | +1.1 MB, max frame 5.28 ms | PASS | |
-| Idle: 0% CPU, no frames | 0.01% CPU, 0 frames in 10.5 s | PASS | New measurement. Threshold < 0.05%, which shows as 0.0% in Activity Monitor. |
-| Scroll frame CPU < 2 ms (p95) | worst p95 2.75 ms (`minified-100m.js`), `single-line-500m.json` 2.02, others 1.64–1.67 | **FAIL** | Phase 3: 3.3 ms in minified. Glyph lookups in long lines. |
-| Autosave main thread ≤ 1 ms | max 0.48 ms over 38 commits (5 harness runs) | PASS | The Phase 8 3-window outlier (1.59 ms) was not exercised by the default mode. |
+| Cold start, empty session < 120 ms | median 192 ms (359, 183, 201, 171) | **FAIL** | A miss since Phase 0 (attempt 1: median 196). The first launch after a rebuild is the slow one. |
+| Cold start, 30 restored tabs < 200 ms | median 218 ms (220, 218, 213) | **FAIL** | Attempt 1: 243. Most of it is the same launch cost as the empty start. |
+| Open 1 GB to first paint < 100 ms | 96.6 ms | PASS | Close to the budget, as in Phase 3 (59–121 ms); attempt 1 had a 247 ms outlier (re-runs 92.9 and 72.2). |
+| 1 GB line index < 1 s | 314 ms | PASS | |
+| Jump in 1 GB < 16 ms | max 5.26 ms | PASS | |
+| Scrolling, no frame over 8.3 ms | 1 frame of 9.31 ms (`utf16le-256m.txt`); all other files max ≤ 7.8 ms | **FAIL** | Offscreen GPU-completion time; single outliers, in a different file each run. |
+| Keystroke p99 < 8 ms | worst 3.67 ms (`markdown-1m.md`, preview on) | PASS | All 9 files; highlighted 10 MB sources 0.58–0.81 ms. |
+| Literal search next < 50 ms | 0.54 ms | PASS | |
+| Literal search all, 1 GB < 1.5 s | 25.5 ms | PASS | Parallel count, warm cache. |
+| Regex all, 1 GB < 2 s | 62.1 ms | PASS | |
+| Folder tree shown < 100 ms | 80.8 ms | PASS | |
+| Folder index 100k < 2 s | 748 ms | PASS | |
+| Find in files 1 GB / 50k files < 2 s | 24.4 s in the app; EditorCore benchmark 1.66 s | **FAIL** | Same cause as Phase 5: Microsoft Defender scans each file the app process opens. The core benchmark passes. |
+| Memory, empty window < 35 MB | 31.5 MB | PASS | Attempt 1: 37.3 MB (fail). The space-efficient allocator returns launch-time garbage. |
+| Memory, 1 GB file < 80 MB | 46.6 MB | PASS | Attempt 1: 51.0. |
+| Memory, 30 restored tabs < 60 MB | 29.1–29.2 MB | PASS | Attempt 1: 45.7–45.8. |
+| Memory, 100k folder indexed < 20 MB above baseline | 6.5 MB | PASS | Attempt 1: 13.2. |
+| Minimap < 5 MB, scroll budget | −4.1 MB (shown as "+-4.1"), max frame 5.92 ms | PASS | The footprint with the minimap on was lower than before it, so the extra is within noise. |
+| Idle: 0% CPU, no frames | 0.01% CPU, 0 frames in 10.5 s | PASS | Threshold < 0.05%, which shows as 0.0% in Activity Monitor. |
+| Scroll frame CPU < 2 ms (p95) | worst p95 3.73 ms (`minified-100m.js`), others 2.02–2.36 | **FAIL** | Attempt 1: 2.75 worst, others 1.64–2.02. A/B in this session without the malloc change: 3.60 worst, others 1.94–2.24, so most of the difference is the session, about 0.1–0.2 ms the allocator. Glyph lookups in long lines. |
+| Autosave main thread ≤ 1 ms | max 0.70 ms over 38 commits (5 harness runs) | PASS | |
 | Bundle < 20 MB | 14.66 MB | PASS | |
-| Extra empty window < 15 MB (Phase 8) | max +13.2 MB | PASS | Offscreen, same caveat as Phase 8. |
+| Extra empty window < 15 MB (Phase 8) | max +9.7 MB | PASS | Offscreen, same caveat as Phase 8. |
 
 ### Soak (15 minutes)
 
@@ -251,10 +267,28 @@ Raw output goes to `build/` (not committed); the gate's clean build removed the 
       58.7 MB one). Probably the offscreen render target the bench draws into while the screen is locked;
     - 50–60 MB of free pages in the default zone (`MALLOC_SMALL` dirty 120–146 MB mid-cycle).
   - The final sample's +24 MB step (155.6 → 180) is in `MALLOC_SMALL`, so in the default zone. It was not traced.
-- **Result.** No leak: malloc in use is flat to 0.1–0.2 MB in all five runs. The footprint is far steadier than in
-  the phase's runs (148–158 MB for 12 minutes instead of a step to 300 MB), but the exit criterion "15-minute
-  soak shows flat footprint" is **still not met** by the 3 MB verdict. The remaining causes are the default
-  zone's free pages and the 53 MB of graphics memory that comes and goes (see Deferred).
+- **Gate attempt 1's reading** (superseded below): the footprint looked steadier with the tree zones (148–158 MB
+  for 12 minutes in run 5), but the verdict was still false.
+- **Gate attempt 2** (independent re-run; soak samples now also report malloc statistics per zone, `zones`):
+  - **Run 6** (branch as handed to attempt 2, clean build): 907 s, 256 cycles. malloc in use 43.7 → 44.0 MB.
+    Footprint 24.5, 119.5, 55.3, 325.4, 327.6 (max), 290.3, 270.3, 222.2, 220.6, 221.2, 181.4, 280.4, 304.2,
+    288.2, 283.1, 281.4, 281.4 MB. Verdict **"flat": false** (growth −44 MB, projected +63 MB). So run 5's
+    148–158 MB plateau did not hold.
+  - `footprint` every 15 s alongside: `MALLOC_SMALL` was 29–296 MB dirty plus 2–275 MB reclaimable, about 300 MB
+    in all, at every point, with 44 MB in use. Two short runs with the zone statistics: at every sample there was
+    no tree-sitter zone left (the zones work), and the default zone had 43.7 MB in use. The footprint was the
+    allocator keeping freed pages dirty (see Space-efficient malloc). The 53 MB of graphics memory is not
+    explained by this, but it is not in the final run's samples.
+  - **Run 7** (5 minutes, `MallocSpaceEfficient=1` in the environment): samples 39.6–40.9 MB after warm-up,
+    flat: true.
+  - **Run 8** (final code, `scripts/soak.sh 900 build/soak-15m.jsonl 30`; the script exports the variable):
+    916 s, 256 cycles, 13,056 keystrokes, 512 searches, 32 preview open/close pairs. malloc in use 42.3 → 42.6 MB.
+    Footprint by sample time (s): 2.6: 15.7 (before the files), 60: 49.8, 118: 49.7, 175: 49.6, 232: 49.2,
+    289: 49.4, 346: 49.4, 403: 49.4, 460: 49.5, 517: 49.5, 574: 49.4, 631: 49.4, 688: 49.5, 745: 49.4, 802: 49.3,
+    859: 49.4, 916: 49.4 MB. Verdict **"flat": true**: growth −0.2 MB, projected −0.1 MB, tolerance 3 MB.
+    `soak.sh` exits 0.
+- **Result.** The exit criterion "15-minute soak shows flat footprint" is **met** (run 8). No leak in any run:
+  malloc in use is flat to 0.1–0.3 MB. The 8-hour soak is still a release-gate step (RELEASE.md).
 
 ## Deviations from PLAN
 
@@ -265,6 +299,11 @@ Raw output goes to `build/` (not committed); the gate's clean build removed the 
   confusing.
 - **Open in new window** is a setting with Option as the inverse, not a separate per-open choice. ⌥⌘O keeps
   always opening a new window.
+- **Malloc in space-efficient mode** (gate attempt 2; not in PLAN). PLAN 3.12 puts low RAM and speed first; on
+  macOS 26 the default allocator traded the first for the second by keeping half of the freed memory dirty with no
+  way to release it (see Space-efficient malloc). `LSEnvironment` is the only switch found that a sandboxed app can
+  set: it applies only to launches through LaunchServices, so scripts that exec the binary set the variable too.
+  The cost is about 0.1–0.2 ms of scroll CPU p95.
 - **No disk-space required-reason API.** PLAN 4 lists "disk space" for the privacy manifest. The only use was the
   Phase 0 spike's same-volume check, which now uses `st_dev`. Showing session storage in Settings (a PLAN 9
   risk mitigation) was not built, so nothing needs the disk-space API.
@@ -286,21 +325,17 @@ Raw output goes to `build/` (not committed); the gate's clean build removed the 
 
 ## Deferred
 
-- The six persistent missed budgets above (the 1 GB first-paint miss was an outlier, but sits close to the
-  budget). PLAN 3.12 says a missed budget blocks the release, so these block it. The
+- The five missed budgets above. PLAN 3.12 says a missed budget blocks the release, so these block it. The
   candidates were noted in earlier phases:
   - cold start: launch-path work before the first frame, and dyld/Sparkle linkage;
-  - empty-window footprint: the 2–3 MB drift since Phase 7;
-  - scroll CPU p95 in long lines: glyph lookups in `makeQuads`;
+  - scroll CPU p95 in long lines: glyph lookups in `makeQuads` (the space-efficient allocator adds about
+    0.1–0.2 ms; fewer allocations per frame would recover it);
   - find in files: re-measure on a machine without endpoint scanning;
   - scroll frame outlier: re-measure on an unlocked screen.
 - The perf gate on the reference machine (base MacBook Air) with the screen unlocked, and the 8-hour soak.
-- Soak footprint (the syntax-tree part is fixed by the tree zones):
-  - find what leaves 50–100 MB of free pages in the default zone each round (Instruments Allocations over a
-    soak; candidates are the Markdown preview's render of the 1 MB file, the line shaper's caches and the
-    highlight span arrays);
-  - find what the 53 MB of graphics memory is, and whether it should be released when idle or purged;
-  - then re-run the 15-minute soak, and the 8-hour one.
+- Whether a future macOS makes `malloc_zone_pressure_relief` work again or changes the space-efficient mode:
+  the soak catches either (8-hour soak in the release gate).
+- The 53 MB of graphics memory seen in attempt 1's samples (not present in the final soak run).
 - Syntax-tree memory for files near the 20 MB highlight limit (Phase 6 deferred). It dominates the footprint
   whenever such a file is open.
 - Session storage shown in Settings, and a warning past a cap (PLAN 9 risks).
@@ -324,7 +359,9 @@ Raw output goes to `build/` (not committed); the gate's clean build removed the 
 4. Increase Contrast, Reduce Transparency, Reduce Motion, Full Keyboard Access (Settings and command palette).
 5. Japanese IME, the emoji picker, press-and-hold accents and dictation (carried over from Phase 0).
 6. `scripts/perf-gate.sh` with the screen unlocked on the reference machine; `scripts/soak.sh` for 8 hours.
-7. RELEASE.md steps 2–8 with real credentials:
+7. Launch from Finder and from the Dock, and after a Sparkle update's relaunch: `ps -wwE -p <pid>` shows
+   `MallocSpaceEfficient=1` (checked here only for `open`).
+8. RELEASE.md steps 2–8 with real credentials:
    - Developer ID signing, notarization and stapling of the DMG;
    - installing on a clean macOS 26 machine;
    - Sparkle's opt-in prompt on the second launch;

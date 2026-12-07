@@ -7,6 +7,8 @@
 # Example (15 minutes): scripts/soak.sh 900 build/soak-15m.jsonl 30
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# As LaunchServices does from LSEnvironment (project.yml): the binary is run directly here.
+export MallocSpaceEfficient="${MallocSpaceEfficient:-1}"   # 0 to compare
 DURATION="${1:-28800}"
 OUT="${2:-build/soak.jsonl}"
 SAMPLE="${3:-60}"

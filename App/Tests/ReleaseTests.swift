@@ -50,6 +50,9 @@ final class ReleaseTests: XCTestCase {
         XCTAssertEqual(Bundle.main.object(forInfoDictionaryKey: "CEFeedURL") as? String, "")
         XCTAssertNil(Bundle.main.object(forInfoDictionaryKey: "SUEnableAutomaticChecks"),
                      "absent, so Sparkle asks on the second launch (opt-in)")
+        // Freed malloc memory goes back to the system (PLAN 3.12; soak footprint).
+        let env = Bundle.main.object(forInfoDictionaryKey: "LSEnvironment") as? [String: String]
+        XCTAssertEqual(env?["MallocSpaceEfficient"], "1")
     }
 
     func testPrivacyManifest() throws {

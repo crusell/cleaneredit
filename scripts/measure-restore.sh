@@ -7,6 +7,8 @@
 # Usage: scripts/measure-restore.sh [output.jsonl] [runs=3]
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# As LaunchServices does from LSEnvironment (project.yml): the binary is run directly here.
+export MallocSpaceEfficient="${MallocSpaceEfficient:-1}"   # 0 to compare
 OUT="${1:-build/measure-restore.jsonl}"
 RUNS="${2:-3}"
 APP="build/DerivedData/Build/Products/Release/CleanerEdit.app"

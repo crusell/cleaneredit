@@ -46,7 +46,9 @@ final class Bench {
         Report.emit("config", ["screenLocked": screenLocked, "renderTarget": EditorView.renderOffscreen ? "offscreen" : "layer",
                                "frameMetric": EditorView.renderOffscreen ? "GPU completion" : "present",
                                "shaderLoadMs": Renderer.shared.map { _ in Renderer.shaderLoadMs } ?? -1,
-                               "cores": ProcessInfoLite.activeCores])
+                               "cores": ProcessInfoLite.activeCores,
+                               // LSEnvironment (project.yml); scripts that run the binary directly export it.
+                               "mallocSpaceEfficient": ProcessInfo.processInfo.environment["MallocSpaceEfficient"] == "1"])
         // Restored-session and soak runs (Bench+Session.swift, Bench+Soak.swift).
         if Bench.sessionMakeCount != nil || Bench.soakSeconds != nil { busy = false; return }
         if Bench.sessionRestore { return measureRestore() }

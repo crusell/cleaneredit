@@ -78,7 +78,8 @@ final class SoakRun {
             Report.emit("soakSample", ["t": (t * 10).rounded() / 10, "footprintMB": mb, "cycles": cycles,
                                        "mallocUsedMB": used,
                                        "keystrokes": keystrokes, "frames": EditorView.framesEncoded,
-                                       "loadedTabs": wc?.tabs.filter(\.isLoaded).count ?? 0])
+                                       "loadedTabs": wc?.tabs.filter(\.isLoaded).count ?? 0,
+                                       "zones": Self.zoneStats()])
             if t >= seconds { finish() } else { cycle() }
         }
     }
@@ -163,6 +164,23 @@ final class SoakRun {
     private func revert(_ doc: Document, _ view: EditorView) {
         while doc.isDirty, doc.buffer.undo() {}
         view.textChanged()
+    }
+
+    /// Bytes in use and allocated (MB) per malloc zone name, with a count, for telling leaks from fragmentation.
+    static func zoneStats() -> [String: [Double]] {
+        var addresses: UnsafeMutablePointer<vm_address_t>?
+        var count: UInt32 = 0
+        guard malloc_get_all_zones(mach_task_self_, nil, &addresses, &count) == KERN_SUCCESS, let addresses else { return [:] }
+        var out: [String: [Double]] = [:]
+        for i in 0..<Int(count) {
+            guard let z = UnsafeMutablePointer<malloc_zone_t>(bitPattern: addresses[i]) else { continue }
+            var s = malloc_statistics_t()
+            malloc_zone_statistics(z, &s)
+            let name = z.pointee.zone_name.map { String(cString: $0) } ?? "?"
+            let prev = out[name] ?? [0, 0, 0]
+            out[name] = [prev[0] + 1, prev[1] + Bench.mb(Int(s.size_in_use)), prev[2] + Bench.mb(Int(s.size_allocated))]
+        }
+        return out
     }
 
     private func finish() {

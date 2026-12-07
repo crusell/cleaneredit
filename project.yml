@@ -94,6 +94,12 @@ targets:
         NSHumanReadableCopyright: "CleanerEdit contributors. Open-source licenses are in Settings › Acknowledgements."
         NSSupportsAutomaticTermination: false
         NSSupportsSuddenTermination: false
+        # PLAN 3.12: macOS 26's malloc keeps about half of the memory freed in the default zone dirty, and
+        # malloc_zone_pressure_relief returns none of it, so the footprint grows to the peak of past work (soak:
+        # 280-330 MB for 44 MB in use). The space-efficient mode returns freed pages. LaunchServices sets this
+        # for Finder, Dock and `open` launches; scripts that run the binary directly export it themselves.
+        LSEnvironment:
+          MallocSpaceEfficient: "1"
         # PLAN 4: editor for text and common source types; alternate rank for any data (Open With, without
         # becoming the default app for unknown files); folders open as a window's folder.
         CFBundleDocumentTypes:

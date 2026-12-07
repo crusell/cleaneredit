@@ -122,8 +122,13 @@ Sparkle compares `BUILD`.
       It must report `source=Notarized Developer ID`.
    4. Open a file, a folder and a Markdown preview. Quit with unsaved text, relaunch, and check that the text is
       back.
-   5. Second launch: Sparkle asks whether to check for updates automatically (opt-in).
-   6. Update from N to N+1:
+   5. The app runs with the space-efficient allocator from `LSEnvironment` (docs/phases/phase-9.md):
+      ```
+      ps -wwE -p "$(pgrep -x CleanerEdit)" | tr ' ' '\n' | grep MallocSpaceEfficient
+      ```
+      It must print `MallocSpaceEfficient=1`. Check it again after the update below (7.3).
+   6. Second launch: Sparkle asks whether to check for updates automatically (opt-in).
+   7. Update from N to N+1:
       1. With version N installed, publish N+1 (steps 1–7).
       2. Choose CleanerEdit › Check for Updates…. The update downloads, installs through Sparkle's sandboxed
          installer, and relaunches.

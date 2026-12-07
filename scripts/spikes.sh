@@ -11,6 +11,8 @@
 # Results are JSON lines. Usage: scripts/spikes.sh [output.jsonl]
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# As LaunchServices does from LSEnvironment (project.yml): the binary is run directly here.
+export MallocSpaceEfficient="${MallocSpaceEfficient:-1}"   # 0 to compare
 OUT="${1:-build/spikes.jsonl}"
 APP="build/DerivedData/Build/Products/Release/CleanerEdit.app"
 BIN="$APP/Contents/MacOS/CleanerEdit"
