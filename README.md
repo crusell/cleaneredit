@@ -5,6 +5,8 @@
 A lean, fast plain-text and Markdown editor for macOS 26+, written in Swift. It aims to start instantly, stay
 responsive with huge files, and use little memory.
 
+[Website](https://cleanerapps.dev/edit/) · [Download](https://github.com/crusell/cleaneredit/releases/latest/download/CleanerEdit.dmg) · ☕ [Buy me a coffee](https://buymeacoffee.com/crusell)
+
 ## What it does
 
 - **Opens any file quickly, including multi-GB files.** Files are memory-mapped into a piece tree. The line index
